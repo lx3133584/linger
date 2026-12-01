@@ -14,6 +14,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
@@ -77,7 +78,7 @@ func runProbeRuntimes(ctx context.Context, args []string, environment map[string
 	var asJSON bool
 	var includeBundled bool
 	var runtimes repeatedStringFlag
-	var codexPath, claudePath, piPath, antigravityPath string
+	var codexPath, claudePath, piPath, antigravityPath, harnessRoot string
 	var timeoutMs int
 	flags.BoolVar(&asJSON, "json", true, "emit JSON output")
 	flags.BoolVar(&includeBundled, "include-bundled", false, "include bundled runtimes such as Pi when absent from PATH")
@@ -86,6 +87,7 @@ func runProbeRuntimes(ctx context.Context, args []string, environment map[string
 	flags.StringVar(&claudePath, "claude-path", "", "explicit claude executable path")
 	flags.StringVar(&piPath, "pi-path", "", "explicit pi executable path")
 	flags.StringVar(&antigravityPath, "antigravity-path", "", "explicit antigravity executable path")
+	flags.StringVar(&harnessRoot, "harness-root", "", "managed harness root directory scanned after user PATH")
 	flags.IntVar(&timeoutMs, "timeout-ms", 0, "per-stage probe timeout in milliseconds")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("invalid probe-runtimes arguments: %w", err)
@@ -109,6 +111,14 @@ func runProbeRuntimes(ctx context.Context, args []string, environment map[string
 		bundledPaths = resolveProbeBundledPaths()
 	}
 
+	var managedPaths map[string]string
+	if trimmedHarness := strings.TrimSpace(harnessRoot); trimmedHarness != "" {
+		if !filepath.IsAbs(trimmedHarness) {
+			return errors.New("probe-runtimes: --harness-root must be absolute")
+		}
+		managedPaths = localmodels.ResolveHarnessPaths(trimmedHarness)
+	}
+
 	options, err := computerconfig.RuntimeDiscoveryOptions(computerconfig.RuntimeDiscoveryRequest{
 		ConfiguredPaths: map[string]string{
 			"codex":       codexPath,
@@ -116,6 +126,7 @@ func runProbeRuntimes(ctx context.Context, args []string, environment map[string
 			"pi":          piPath,
 			"antigravity": antigravityPath,
 		},
+		ManagedPaths:         managedPaths,
 		BundledPaths:         bundledPaths,
 		Environment:          environment,
 		Runtimes:             selected,

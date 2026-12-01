@@ -128,7 +128,7 @@ func ReadOverlay(stateDir string) *OverlayState {
 		env["PI_CODING_AGENT_DIR"] = filepath.Clean(value)
 	}
 	paths := make(map[string]string)
-	for _, rt := range []string{"claude", "codex", "pi"} {
+	for _, rt := range []string{"claude", "codex", "pi", "antigravity"} {
 		if value := strings.TrimSpace(doc.RuntimePaths[rt]); value != "" && filepath.IsAbs(value) {
 			paths[rt] = filepath.Clean(value)
 		}
@@ -365,7 +365,7 @@ func OverlayEnvironment(base map[string]string, stateDir string) map[string]stri
 	return result
 }
 
-var managedRuntimeNames = []string{"claude", "codex", "pi"}
+var managedRuntimeNames = []string{"claude", "codex", "pi", "antigravity"}
 
 // RuntimePathLayers separates explicit configured Runtime paths (checked
 // before user PATH) from harness-managed fallback paths (checked after
@@ -390,8 +390,11 @@ func OverlayRuntimePaths(configured map[string]string, stateDir string) map[stri
 }
 
 // ResolveRuntimePathsWithBundled separates explicit configured Runtime paths
-// from harness-managed Pi paths. Harness-managed Pi installs stay in Managed
-// (checked after user PATH and before BundledPaths) and are included only when
+// from harness-managed paths for all supported Runtimes (claude, codex, pi,
+// antigravity). Harness-managed installs stay in Managed (checked after user
+// PATH and before BundledPaths) so user-installed compatible CLIs on PATH
+// automatically win while missing or incompatible PATH binaries fall back to
+// Linger's managed copy. Harness-managed Pi installs are included only when
 // their version directory is strictly newer than a valid bundledPiVersion.
 // Any bundled Pi paths passed via bundledPiPaths (such as the app-bundled
 // computer-tools Pi executable) are also stripped from Configured so they fall
@@ -423,32 +426,36 @@ func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bund
 		return false
 	}
 
-	if exe := configuredOut["pi"]; exe != "" {
+	for _, rt := range managedRuntimeNames {
+		exe := configuredOut[rt]
+		if exe == "" {
+			continue
+		}
 		if harness != "" && pathWithin(harness, exe) {
-			delete(configuredOut, "pi")
-			if !isSupersededHarnessPiPath(exe, harness, bundledPiVersion) && isExecutableFile(exe) {
-				managedOut["pi"] = exe
+			delete(configuredOut, rt)
+			if rt == "pi" && isSupersededHarnessPiPath(exe, harness, bundledPiVersion) {
+				continue
 			}
-		} else if isBundledPiPath(exe) {
-			delete(configuredOut, "pi")
+			if isExecutableFile(exe) {
+				managedOut[rt] = exe
+			}
+		} else if rt == "pi" && isBundledPiPath(exe) {
+			delete(configuredOut, rt)
 		}
 	}
 
 	if overlay := ReadOverlay(stateDir); overlay != nil {
 		for rt, exe := range overlay.RuntimePaths {
-			if rt == "pi" {
-				if harness != "" && pathWithin(harness, exe) {
-					if !isSupersededHarnessPiPath(exe, harness, bundledPiVersion) && !isExecutableFile(managedOut["pi"]) && isExecutableFile(exe) {
-						managedOut["pi"] = exe
-					}
+			if harness != "" && pathWithin(harness, exe) {
+				if rt == "pi" && isSupersededHarnessPiPath(exe, harness, bundledPiVersion) {
 					continue
 				}
-				if isBundledPiPath(exe) {
-					continue
+				if !isExecutableFile(managedOut[rt]) && isExecutableFile(exe) {
+					managedOut[rt] = exe
 				}
-				if !isExecutableFile(configuredOut["pi"]) && isExecutableFile(exe) {
-					configuredOut["pi"] = exe
-				}
+				continue
+			}
+			if rt == "pi" && isBundledPiPath(exe) {
 				continue
 			}
 			if !isExecutableFile(configuredOut[rt]) && isExecutableFile(exe) {
@@ -459,19 +466,23 @@ func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bund
 
 	if harness != "" {
 		for rt, exe := range discoverHarnessRuntimePaths(harness, bundledPiVersion) {
-			if rt == "pi" {
-				if !isExecutableFile(managedOut["pi"]) {
-					managedOut["pi"] = exe
-				}
-				continue
-			}
-			if !isExecutableFile(configuredOut[rt]) {
-				configuredOut[rt] = exe
+			if !isExecutableFile(managedOut[rt]) {
+				managedOut[rt] = exe
 			}
 		}
 	}
 
 	return RuntimePathLayers{Configured: configuredOut, Managed: managedOut}
+}
+
+// ResolveHarnessPaths scans harnessRoot for installed managed Runtimes
+// (claude, codex, pi, antigravity) and returns any executable found per
+// Runtime.
+func ResolveHarnessPaths(harnessRoot string) map[string]string {
+	if strings.TrimSpace(harnessRoot) == "" {
+		return nil
+	}
+	return discoverHarnessRuntimePaths(filepath.Clean(harnessRoot), "")
 }
 
 // FilterManagedPiPath drops a harness-managed Pi executable when a valid
@@ -529,11 +540,53 @@ func isExecutableFile(candidate string) bool {
 	return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
+func runtimeBinaryName(rt string) string {
+	if rt == "antigravity" {
+		return "agy"
+	}
+	return rt
+}
+
 func harnessExecutableInDir(dir, rt string) string {
-	for _, name := range executableNames(rt) {
+	primary := runtimeBinaryName(rt)
+	for _, name := range executableNames(primary) {
 		candidate := filepath.Join(dir, name)
 		if isExecutableFile(candidate) {
 			return candidate
+		}
+	}
+	if primary != rt {
+		for _, name := range executableNames(rt) {
+			candidate := filepath.Join(dir, name)
+			if isExecutableFile(candidate) {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
+func harnessVersionExecutable(versionDir, rt string) string {
+	if exe := harnessExecutableInDir(versionDir, rt); exe != "" {
+		return exe
+	}
+	if exe := harnessExecutableInDir(filepath.Join(versionDir, "bin"), rt); exe != "" {
+		return exe
+	}
+	if rt == "codex" {
+		// localmodels harness unpacks @openai/codex platform tarballs under
+		// package/vendor/<target-triple>/bin/codex(.exe).
+		vendorDir := filepath.Join(versionDir, "package", "vendor")
+		entries, err := os.ReadDir(vendorDir)
+		if err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+					continue
+				}
+				if exe := harnessExecutableInDir(filepath.Join(vendorDir, entry.Name(), "bin"), rt); exe != "" {
+					return exe
+				}
+			}
 		}
 	}
 	return ""
@@ -557,7 +610,7 @@ func harnessToolsExecutable(harness, rt string) (string, string) {
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		candidate := harnessExecutableInDir(versionDir, rt)
+		candidate := harnessVersionExecutable(versionDir, rt)
 		if candidate == "" {
 			continue
 		}

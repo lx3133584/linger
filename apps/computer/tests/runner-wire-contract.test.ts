@@ -247,6 +247,22 @@ const agentFrames = [
     },
   },
   {
+    type: "execute",
+    kind: "runtime_setup",
+    ...localCapability,
+    runtime: "codex",
+    action: "login",
+    method: "device",
+  },
+  {
+    type: "execute",
+    kind: "runtime_setup",
+    ...localCapability,
+    runtime: "claude",
+    action: "submit_code",
+    code: "auth_code_fixture",
+  },
+  {
     type: "prepare",
     target: "operation",
     ...operation,

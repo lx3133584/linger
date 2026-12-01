@@ -119,6 +119,25 @@ func AllRuntimeTypes() []string {
 	return types
 }
 
+// ResolveExecutable resolves the highest-priority executable path for kind
+// using the same search order as Runtime discovery.
+func ResolveExecutable(ctx context.Context, kind string, options DiscoveryOptions) (string, error) {
+	for _, definition := range runtimeDefinitions {
+		if definition.Type != kind {
+			continue
+		}
+		candidates := resolveExecutableCandidates(ctx, definition.Type, definition.Command, options)
+		if len(candidates) == 0 {
+			return "", errors.New("Runtime executable not found")
+		}
+		if candidates[0].entry != "" {
+			return candidates[0].entry, nil
+		}
+		return candidates[0].canonical, nil
+	}
+	return "", errors.New("Unsupported runtime type")
+}
+
 // MergeRuntimeDiagnostics combines base diagnostics with additions, replacing
 // matching types and ordering known Runtimes in canonical discovery order.
 func MergeRuntimeDiagnostics(base, additions []RuntimeDiagnostic) DiscoveryResult {

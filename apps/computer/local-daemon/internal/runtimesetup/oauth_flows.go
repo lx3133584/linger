@@ -1,0 +1,517 @@
+package runtimesetup
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
+)
+
+var (
+	genericURLPattern = regexp.MustCompile(`https://[^\s"'<>]+`)
+	deviceCodePattern = regexp.MustCompile(`(?:^|[\s:])([A-Z0-9]{4,8}-[A-Z0-9]{4,8})(?:$|[\s.,])`)
+	authCodePattern   = regexp.MustCompile(`^[A-Za-z0-9._~+/#=-]+$`)
+)
+
+func isValidAuthCode(code string) bool {
+	return len(code) >= 1 && len(code) <= 4096 && authCodePattern.MatchString(code)
+}
+
+// OAuthSession represents one live CLI OAuth sign-in subprocess.
+type OAuthSession struct {
+	AuthURL         string
+	UserCode        string
+	AcceptsCode     bool
+	BrowserCaptured bool
+	Method          string
+	SubmitCode      func(code string) error
+	Wait            func() error
+	Stop            func()
+}
+
+func isSupportedRuntime(runtimeKind string) bool {
+	switch runtimeKind {
+	case "codex", "claude", "pi", "antigravity":
+		return true
+	default:
+		return false
+	}
+}
+
+// startBrowserCaptureOAuth launches a CLI OAuth command with a temporary
+// BROWSER hook script that captures the auto-callback authorization URL (for
+// example Claude Code's http://localhost:<port>/callback URL) without opening
+// a browser on the daemon host. It also scans combined stdout/stderr for a
+// matching authorization URL and optional device user_code, and keeps stdin
+// open when acceptsCode is true so the caller can paste a manual auth code.
+func startBrowserCaptureOAuth(
+	ctx context.Context,
+	runtimeKind string,
+	executable string,
+	args []string,
+	env map[string]string,
+	preferBrowserHook bool,
+	acceptsCode bool,
+	method string,
+) (*OAuthSession, error) {
+	hookDir, err := os.MkdirTemp("", "linger-oauth-hook-")
+	if err != nil {
+		return nil, err
+	}
+	captureFile := filepath.Join(hookDir, "url.txt")
+	hookPath, err := writeBrowserCaptureHook(hookDir, captureFile)
+	if err != nil {
+		_ = os.RemoveAll(hookDir)
+		return nil, err
+	}
+
+	runEnv := make(map[string]string, len(env)+1)
+	for key, value := range env {
+		runEnv[key] = value
+	}
+	runEnv["BROWSER"] = hookPath
+
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Env = envList(runEnv)
+	if home := resolveHomeDir(runEnv); home != "" {
+		cmd.Dir = home
+	}
+
+	var (
+		stdinMu     sync.Mutex
+		stdinPipe   io.WriteCloser
+		stdinClosed bool
+	)
+	if acceptsCode {
+		stdinPipe, err = cmd.StdinPipe()
+		if err != nil {
+			_ = os.RemoveAll(hookDir)
+			return nil, err
+		}
+	}
+
+	pipeRead, pipeWrite, err := os.Pipe()
+	if err != nil {
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
+		_ = os.RemoveAll(hookDir)
+		return nil, err
+	}
+	cmd.Stdout = pipeWrite
+	cmd.Stderr = pipeWrite
+	if err := process.Start(cmd); err != nil {
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
+		_ = pipeRead.Close()
+		_ = pipeWrite.Close()
+		_ = os.RemoveAll(hookDir)
+		return nil, err
+	}
+	_ = pipeWrite.Close()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- cmd.Wait()
+	}()
+
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			stdinMu.Lock()
+			if stdinPipe != nil && !stdinClosed {
+				stdinClosed = true
+				_ = stdinPipe.Close()
+			}
+			stdinMu.Unlock()
+			_ = process.Signal(cmd, syscall.SIGTERM)
+			if !process.WaitEmpty(cmd, time.Second) {
+				_ = process.Signal(cmd, syscall.SIGKILL)
+				_ = process.WaitEmpty(cmd, 2*time.Second)
+			}
+			process.Release(cmd)
+			_ = pipeRead.Close()
+			_ = os.RemoveAll(hookDir)
+		})
+	}
+
+	var submitCode func(string) error
+	if acceptsCode {
+		submitCode = func(code string) error {
+			if !isValidAuthCode(code) {
+				return errors.New("Invalid authorization code")
+			}
+			stdinMu.Lock()
+			defer stdinMu.Unlock()
+			if stdinPipe == nil || stdinClosed {
+				return errors.New("Native sign-in can no longer accept an authorization code")
+			}
+			_, writeErr := io.WriteString(stdinPipe, code+"\n")
+			return writeErr
+		}
+	}
+
+	type parsedOAuth struct {
+		authURL  string
+		userCode string
+		fromHook bool
+	}
+	foundCh := make(chan parsedOAuth, 4)
+
+	// Poll the BROWSER capture file so CLIs that pass a localhost-callback URL
+	// to $BROWSER (while printing a manual fallback URL to stdout) return the
+	// seamless auto-callback URL.
+	hookDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hookDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				raw, readErr := os.ReadFile(captureFile)
+				if readErr != nil {
+					continue
+				}
+				candidate := strings.TrimRight(strings.TrimSpace(string(raw)), ".,;:)")
+				if candidate != "" && validAuthURL(runtimeKind, method, candidate) {
+					select {
+					case foundCh <- parsedOAuth{authURL: candidate, fromHook: true}:
+					default:
+					}
+					return
+				}
+			}
+		}
+	}()
+
+	go func() {
+		scanner := bufio.NewScanner(pipeRead)
+		var authURL, userCode string
+		for scanner.Scan() {
+			line := stripANSI(scanner.Text())
+			if authURL == "" {
+				for _, match := range genericURLPattern.FindAllString(line, -1) {
+					cleaned := strings.TrimRight(match, ".,;:)")
+					if validAuthURL(runtimeKind, method, cleaned) {
+						authURL = cleaned
+						if code := queryUserCode(authURL); code != "" {
+							userCode = code
+						}
+						break
+					}
+				}
+			}
+			if userCode == "" {
+				if sub := deviceCodePattern.FindStringSubmatch(line); len(sub) > 1 {
+					userCode = sub[1]
+				}
+			}
+			if authURL != "" && (userCode != "" || (method != "device" && !strings.Contains(authURL, "device"))) {
+				select {
+				case foundCh <- parsedOAuth{authURL: authURL, userCode: userCode}:
+				default:
+				}
+				break
+			}
+		}
+		if authURL != "" {
+			select {
+			case foundCh <- parsedOAuth{authURL: authURL, userCode: userCode}:
+			default:
+			}
+		}
+		for scanner.Scan() {
+		}
+	}()
+
+	wait := func() error {
+		return <-doneCh
+	}
+
+	startTimer := time.NewTimer(oauthStartBudget)
+	defer startTimer.Stop()
+	var fallback *parsedOAuth
+	var graceTimer *time.Timer
+	var graceCh <-chan time.Time
+	defer func() {
+		close(hookDone)
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+
+	buildSession := func(result parsedOAuth) *OAuthSession {
+		return &OAuthSession{
+			AuthURL:         result.authURL,
+			UserCode:        result.userCode,
+			AcceptsCode:     acceptsCode,
+			BrowserCaptured: result.fromHook,
+			Method:          method,
+			SubmitCode:      submitCode,
+			Wait:            wait,
+			Stop:            stop,
+		}
+	}
+
+	for {
+		select {
+		case result := <-foundCh:
+			if result.fromHook || !preferBrowserHook {
+				return buildSession(result), nil
+			}
+			copied := result
+			fallback = &copied
+			if graceTimer == nil {
+				// Give the BROWSER hook a brief window to deliver a localhost
+				// auto-callback URL before falling back to stdout's URL.
+				graceTimer = time.NewTimer(1500 * time.Millisecond)
+				graceCh = graceTimer.C
+			}
+		case <-graceCh:
+			if fallback != nil {
+				return buildSession(*fallback), nil
+			}
+		case err := <-doneCh:
+			stop()
+			if err == nil {
+				return nil, errors.New("Sign-in process exited before producing an authorization URL")
+			}
+			return nil, err
+		case <-startTimer.C:
+			if fallback != nil {
+				return buildSession(*fallback), nil
+			}
+			stop()
+			return nil, errors.New("Timed out waiting for authorization URL")
+		case <-ctx.Done():
+			stop()
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func browserCaptureHookContent(captureFile string, windows bool) (string, string) {
+	if windows {
+		// Delayed expansion prevents cmd.exe from splitting OAuth URLs on '&' query separators.
+		return "capture-browser.cmd", fmt.Sprintf(
+			"@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"URL=%%~1\"\r\n>\"%s\" echo(!URL!\r\nexit /b 0\r\n",
+			captureFile,
+		)
+	}
+	return "capture-browser.sh", fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$1\" > %q\n", captureFile)
+}
+
+func writeBrowserCaptureHook(dir, captureFile string) (string, error) {
+	fileName, content := browserCaptureHookContent(captureFile, runtime.GOOS == "windows")
+	hookPath := filepath.Join(dir, fileName)
+	if err := os.WriteFile(hookPath, []byte(content), 0o700); err != nil { //nolint:gosec // G306: owner-only executable browser capture hook script
+		return "", err
+	}
+	return hookPath, nil
+}
+
+var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+func stripANSI(text string) string {
+	return ansiEscapePattern.ReplaceAllString(text, "")
+}
+
+func queryUserCode(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err == nil {
+		if code := strings.TrimSpace(parsed.Query().Get("user_code")); code != "" {
+			return code
+		}
+	}
+	return ""
+}
+
+func startOAuthFlow(ctx context.Context, runtimeKind, executable, method string, env map[string]string) (*OAuthSession, error) {
+	switch runtimeKind {
+	case "claude":
+		return startClaudeOAuth(ctx, executable, env)
+	case "codex":
+		return startCodexOAuth(ctx, executable, method, env)
+	case "pi":
+		return startPiOAuth(ctx, executable, env)
+	case "antigravity":
+		return startAntigravityOAuth(ctx, executable, env)
+	default:
+		return nil, fmt.Errorf("unsupported runtime %q", runtimeKind)
+	}
+}
+
+func startClaudeOAuth(ctx context.Context, executable string, env map[string]string) (*OAuthSession, error) {
+	return startBrowserCaptureOAuth(ctx, "claude", executable, []string{"auth", "login"}, env, true, true, "browser")
+}
+
+func startCodexOAuth(ctx context.Context, executable, method string, env map[string]string) (*OAuthSession, error) {
+	switch method {
+	case "device":
+		return startBrowserCaptureOAuth(ctx, "codex", executable, []string{"login", "--device-auth"}, env, false, false, "device")
+	case "browser":
+		return startBrowserCaptureOAuth(ctx, "codex", executable, []string{"login"}, env, true, false, "browser")
+	default:
+		session, err := startBrowserCaptureOAuth(ctx, "codex", executable, []string{"login"}, env, true, false, "browser")
+		if err == nil {
+			return session, nil
+		}
+		// If localhost:1455 cannot bind (for example another login is running),
+		// fall back to Codex's RFC 8628 device-code flow.
+		return startBrowserCaptureOAuth(ctx, "codex", executable, []string{"login", "--device-auth"}, env, false, false, "device")
+	}
+}
+
+func startAntigravityOAuth(ctx context.Context, executable string, env map[string]string) (*OAuthSession, error) {
+	return startBrowserCaptureOAuth(ctx, "antigravity", executable, nil, env, true, false, "browser")
+}
+
+const piOAuthBridgeScript = `
+import path from "node:path";
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const piExec = process.argv[1];
+const resolved = realpathSync(piExec);
+const pkgRoot = resolved.includes(path.sep + "dist" + path.sep)
+  ? resolved.slice(0, resolved.indexOf(path.sep + "dist" + path.sep))
+  : path.dirname(path.dirname(resolved));
+const { ModelRuntime } = await import(pathToFileURL(path.join(pkgRoot, "dist", "index.js")).href);
+const runtime = await ModelRuntime.create();
+await runtime.login("openai-codex", "oauth", {
+  notify(event) {
+    if (event?.type === "auth_url" && event.url) {
+      console.log("LINGER_OAUTH_URL=" + event.url);
+    } else if (event?.type === "device_code" && event.verificationUri) {
+      console.log("LINGER_OAUTH_URL=" + event.verificationUri);
+      if (event.userCode) console.log("LINGER_OAUTH_CODE=" + event.userCode);
+    }
+  },
+  async prompt(req) {
+    if (req?.type === "select" && Array.isArray(req.options) && req.options.length > 0) {
+      const browser = req.options.find((opt) => String(opt.id).includes("browser"));
+      return (browser || req.options[0]).id;
+    }
+    return new Promise((_resolve, reject) => {
+      if (req?.signal?.aborted) {
+        reject(new Error("aborted"));
+        return;
+      }
+      req?.signal?.addEventListener?.("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  },
+});
+if (typeof runtime.settleCredentialWrites === "function") {
+  await runtime.settleCredentialWrites();
+}
+process.exit(0);
+`
+
+func startPiOAuth(ctx context.Context, executable string, env map[string]string) (*OAuthSession, error) {
+	nodeBin, err := resolveNodeBinary(env)
+	if err != nil {
+		return nil, errors.New("Node.js is required to start Pi web sign-in")
+	}
+	return startBrowserCaptureOAuth(
+		ctx,
+		"pi",
+		nodeBin,
+		[]string{"--input-type=module", "-e", piOAuthBridgeScript, executable},
+		env,
+		false,
+		false,
+		"browser",
+	)
+}
+
+func resolveNodeBinary(env map[string]string) (string, error) {
+	name := "node"
+	if runtime.GOOS == "windows" {
+		name = "node.exe"
+	}
+	for _, dir := range filepath.SplitList(envLookupCaseInsensitive(env, "PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			return candidate, nil
+		}
+	}
+	return exec.LookPath(name)
+}
+
+func validAuthURL(runtimeKind, method, raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Port() != "" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch runtimeKind {
+	case "claude":
+		if host == "claude.com" && parsed.Path == "/cai/oauth/authorize" {
+			return true
+		}
+		return (host == "claude.ai" || host == "platform.claude.com" || host == "console.anthropic.com") &&
+			strings.HasPrefix(parsed.Path, "/oauth/")
+	case "codex":
+		if host != "auth.openai.com" {
+			return false
+		}
+		if parsed.Path == "/codex/device" {
+			return method != "browser"
+		}
+		if parsed.Path != "/oauth/authorize" {
+			return false
+		}
+		if method == "device" {
+			return false
+		}
+		return validCodexRedirectURI(parsed.Query().Get("redirect_uri"))
+	case "pi":
+		return host == "openai.com" || strings.HasSuffix(host, ".openai.com") ||
+			host == "chatgpt.com" || strings.HasSuffix(host, ".chatgpt.com") ||
+			host == "claude.ai" || strings.HasSuffix(host, ".claude.ai") ||
+			host == "claude.com" || strings.HasSuffix(host, ".claude.com") ||
+			host == "anthropic.com" || strings.HasSuffix(host, ".anthropic.com") ||
+			host == "github.com" || strings.HasSuffix(host, ".github.com")
+	case "antigravity":
+		return host == "accounts.google.com" || host == "google.com" || strings.HasSuffix(host, ".google.com") ||
+			host == "antigravity.google" || strings.HasSuffix(host, ".antigravity.google")
+	default:
+		return false
+	}
+}
+
+func validCodexRedirectURI(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	callback, err := url.Parse(raw)
+	if err != nil || callback.Scheme != "http" || callback.User != nil || callback.RawQuery != "" || callback.Fragment != "" {
+		return false
+	}
+	if callback.Path != "/auth/callback" {
+		return false
+	}
+	origin := strings.ToLower(callback.Host)
+	return origin == "localhost:1455" || origin == "127.0.0.1:1455"
+}

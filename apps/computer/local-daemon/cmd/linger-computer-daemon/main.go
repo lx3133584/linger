@@ -39,6 +39,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/runtimesetup"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/selfupdate"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -83,6 +84,10 @@ func main() {
 		code := runLocalModelsCLI(ctx, os.Args[2:], computerconfig.ProcessEnvironment(), os.Stdout)
 		stop()
 		os.Exit(code)
+	}
+	// Stateless headless runtime-setup CLI shared by the Desktop shell and installer.
+	if len(os.Args) >= 2 && os.Args[1] == "runtime-setup" {
+		os.Exit(runRuntimeSetupCLI(context.Background(), os.Args[2:], computerconfig.ProcessEnvironment(), os.Stdin, os.Stdout))
 	}
 	if handoff := recoverPendingUpgrade(os.Args[1:]); handoff != nil {
 		if execErr := handoff.Exec(); execErr != nil {
@@ -564,6 +569,41 @@ func run(args []string) (resultErr error) {
 		}
 		return catalogs
 	}
+	nodeExecutable := ""
+	if toolInstallation != nil {
+		nodeExecutable = toolInstallation.NodePath
+	}
+	runtimeSetup := runtimesetup.New(runtimesetup.Options{
+		Tool:                    localModelsTool,
+		HarnessRoot:             localmodels.HarnessRoot(localModelsStateDir),
+		NodeExecutable:          nodeExecutable,
+		ResolveEnvironment:      currentProviderEnvironment,
+		ResolveDiscoveryOptions: currentDiscoveryOptions,
+		CurrentExecutable: func(runtimeKind string) string {
+			if controller == nil {
+				return ""
+			}
+			return controller.RuntimeExecutable(runtimeKind)
+		},
+		CurrentStatus: func(runtimeKind string) string {
+			if controller == nil {
+				return ""
+			}
+			return controller.RuntimeStatus(runtimeKind)
+		},
+		RefreshDiagnostics: func(refreshCtx context.Context) {
+			if next, discoverErr := discover(refreshCtx, currentDiscoveryOptions()); discoverErr == nil {
+				if pubErr := applyDiscovered(refreshCtx, next); pubErr != nil {
+					slog.Warn("runtime_setup.runtime_publish_failed", "error", pubErr)
+				}
+			}
+			select {
+			case runtimeRefresh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	defer runtimeSetup.Close()
 	codexModelSessions := &provider.CodexSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "codex-sessions")}
 	antigravityModelSessions := &provider.AntigravitySessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "antigravity-sessions")}
 	antigravityHome, _ := localworkspace.AntigravitySourceHome(providerEnvironment)
@@ -614,6 +654,7 @@ func run(args []string) (resultErr error) {
 		LocalSpeech:         localSpeech,
 		LocalTts:            localTts,
 		ModelSource:         modelSource,
+		RuntimeSetup:        runtimeSetup,
 		ModelInvoker: provider.ModelInvoker{
 			TempBase:            operationTempBase,
 			StableWorkDir:       filepath.Join(computer.StateDirectory, "model-invoke", "work"),
@@ -831,6 +872,31 @@ func (c *controlController) UpdateDiagnostics(diagnostics []provider.RuntimeDiag
 	c.diagnosticsMu.Lock()
 	c.diagnostics = append([]provider.RuntimeDiagnostic(nil), diagnostics...)
 	c.diagnosticsMu.Unlock()
+}
+
+func (c *controlController) RuntimeStatus(runtimeKind string) string {
+	c.diagnosticsMu.RLock()
+	defer c.diagnosticsMu.RUnlock()
+	for _, diagnostic := range c.diagnostics {
+		if diagnostic.Type == runtimeKind {
+			return diagnostic.Status
+		}
+	}
+	return ""
+}
+
+func (c *controlController) RuntimeExecutable(runtimeKind string) string {
+	c.diagnosticsMu.RLock()
+	defer c.diagnosticsMu.RUnlock()
+	for _, diagnostic := range c.diagnostics {
+		if diagnostic.Type == runtimeKind {
+			if diagnostic.EntryPath != "" {
+				return diagnostic.EntryPath
+			}
+			return diagnostic.ExecutablePath
+		}
+	}
+	return ""
 }
 
 func (c *controlController) Runners(ctx context.Context) (any, error) {

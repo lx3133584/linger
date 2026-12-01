@@ -90,6 +90,9 @@ type Options struct {
 	DownloadSourceFile string
 	// DownloadSourceEnv is the environment whose SIMPLEX_REGION overrides a saved preference.
 	DownloadSourceEnv map[string]string
+	// RuntimeSetup installs or updates managed local runtimes and drives their
+	// browser OAuth and API key flows.
+	RuntimeSetup RuntimeSetupManager
 }
 
 type OperationResolver interface {
@@ -275,7 +278,8 @@ type Daemon struct {
 	modelSource        ModelSourceManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
-	dialNetwork func(ctx context.Context, network, address string) error
+	dialNetwork  func(ctx context.Context, network, address string) error
+	runtimeSetup RuntimeSetupManager
 	// localModelsMu orders runner.local_models sends with their revision.
 	localModelsMu       sync.Mutex
 	localModelsRevision uint64
@@ -414,6 +418,7 @@ func New(options Options) (*Daemon, error) {
 		modelSource:           options.ModelSource,
 		downloadSourceFile:    options.DownloadSourceFile,
 		downloadSourceEnv:     options.DownloadSourceEnv,
+		runtimeSetup:          options.RuntimeSetup,
 		welcomeRefreshStagger: defaultWelcomeRefreshStagger,
 		contextDispatchLimit:  defaultContextDispatchLimit,
 		retryDelay:            defaultRetryDelay(options.RetryDelay),
@@ -485,6 +490,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 		if d.modelInvoker != nil {
 			d.modelInvoker.Close()
+		}
+		if d.runtimeSetup != nil {
+			d.runtimeSetup.Close()
 		}
 	}()
 	deviceIdentity, err := d.identityStore.LoadOrCreate(ctx)
