@@ -37,6 +37,7 @@ import type {
   LocalModel,
   LocalModelsSnapshot,
   ModelSourceStatus,
+  RuntimeSetupStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 
 export type LocalRuntimeType = "claude" | "codex" | "pi" | "antigravity";
@@ -167,6 +168,10 @@ export const FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION = "0.75.0";
 // and its defer_until_idle / force_terminate fields. An older Computer closes
 // the connection on an action or field it cannot decode.
 export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
+
+// The first release that runs `runtime_setup` commands for zero-terminal
+// installation, update, and web OAuth sign-in.
+export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.77.0";
 
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -310,6 +315,10 @@ export interface LocalComputerManagement {
   downloadSource?(
     command: LocalDownloadSourceCommand,
   ): Promise<LocalDownloadSourceState>;
+
+  runtimeSetup?(
+    command: LocalRuntimeSetupCommand,
+  ): Promise<LocalRuntimeSetupStatus>;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(
@@ -628,6 +637,34 @@ export class LocalDownloadSourceError extends Error {
   ) {
     super(message);
     this.name = "LocalDownloadSourceError";
+  }
+}
+
+export type ManagedSetupRuntime = LocalRuntimeType;
+
+export type LocalRuntimeSetupStatus = RuntimeSetupStatus;
+
+/** Installs, updates, signs in to, submits a code for, or cancels a managed runtime setup. */
+export interface LocalRuntimeSetupCommand {
+  readonly tenantId: string;
+  readonly ownerActorId: string;
+  readonly computerId: string;
+  readonly runtime: ManagedSetupRuntime;
+  readonly action: "status" | "install" | "login" | "submit_code" | "cancel";
+  readonly method?: "browser" | "device";
+  readonly code?: string;
+  readonly signal?: AbortSignal;
+}
+
+/** The Computer rejected a runtime setup command or did not answer. */
+export class LocalRuntimeSetupError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "LocalRuntimeSetupError";
   }
 }
 

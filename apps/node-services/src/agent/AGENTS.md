@@ -184,6 +184,12 @@ take precedence.
   BYOK input goes only to Computer 0.56.0 or later
   (`FIRST_BYOK_ENDPOINT_COMPUTER_VERSION`), whose welcome also names the
   `byok_endpoint` service feature.
+- One-click managed Runtime setup (`execute` `runtime_setup` in
+  `runner-gateway/runner-local-capabilities.ts`, `runtimeSetup`) goes only to
+  Computer 0.77.0 or later (`FIRST_RUNTIME_SETUP_COMPUTER_VERSION`), because an
+  older Computer rejects unknown command kinds and closes the connection.
+  `submit_code` OAuth codes stay inside the transient request and envelope and
+  are never logged, stored, or echoed back.
 - Runtime stop-hook bridging (`stop_hook` on `provider.prepare`,
   `operation.prepare`, and `operation.start`) goes only to Computer 0.57.0 or
   later (`FIRST_STOP_HOOK_COMPUTER_VERSION`), because an older Computer rejects

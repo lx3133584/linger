@@ -3845,6 +3845,30 @@ func (e MailCanvasStateStatus) Valid() bool {
 	}
 }
 
+// Defines values for ManagedSetupRuntime.
+const (
+	ManagedSetupRuntimeAntigravity ManagedSetupRuntime = "antigravity"
+	ManagedSetupRuntimeClaude      ManagedSetupRuntime = "claude"
+	ManagedSetupRuntimeCodex       ManagedSetupRuntime = "codex"
+	ManagedSetupRuntimePi          ManagedSetupRuntime = "pi"
+)
+
+// Valid indicates whether the value is a known member of the ManagedSetupRuntime enum.
+func (e ManagedSetupRuntime) Valid() bool {
+	switch e {
+	case ManagedSetupRuntimeAntigravity:
+		return true
+	case ManagedSetupRuntimeClaude:
+		return true
+	case ManagedSetupRuntimeCodex:
+		return true
+	case ManagedSetupRuntimePi:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemoryEntryKind.
 const (
 	MemoryEntryKindDaily   MemoryEntryKind = "daily"
@@ -4811,6 +4835,81 @@ func (e RuntimePermissionDecisionViewKind) Valid() bool {
 	case RuntimePermissionDecisionViewKindCode:
 		return true
 	case RuntimePermissionDecisionViewKindGui:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupAction.
+const (
+	RuntimeSetupActionCancel     RuntimeSetupAction = "cancel"
+	RuntimeSetupActionInstall    RuntimeSetupAction = "install"
+	RuntimeSetupActionLogin      RuntimeSetupAction = "login"
+	RuntimeSetupActionSubmitCode RuntimeSetupAction = "submit_code"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupAction enum.
+func (e RuntimeSetupAction) Valid() bool {
+	switch e {
+	case RuntimeSetupActionCancel:
+		return true
+	case RuntimeSetupActionInstall:
+		return true
+	case RuntimeSetupActionLogin:
+		return true
+	case RuntimeSetupActionSubmitCode:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupLoginMethod.
+const (
+	RuntimeSetupLoginMethodBrowser RuntimeSetupLoginMethod = "browser"
+	RuntimeSetupLoginMethodDevice  RuntimeSetupLoginMethod = "device"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupLoginMethod enum.
+func (e RuntimeSetupLoginMethod) Valid() bool {
+	switch e {
+	case RuntimeSetupLoginMethodBrowser:
+		return true
+	case RuntimeSetupLoginMethodDevice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupPhase.
+const (
+	RuntimeSetupPhaseAwaitingOauth RuntimeSetupPhase = "awaiting_oauth"
+	RuntimeSetupPhaseCompleting    RuntimeSetupPhase = "completing"
+	RuntimeSetupPhaseFailed        RuntimeSetupPhase = "failed"
+	RuntimeSetupPhaseIdle          RuntimeSetupPhase = "idle"
+	RuntimeSetupPhaseInstalled     RuntimeSetupPhase = "installed"
+	RuntimeSetupPhaseInstalling    RuntimeSetupPhase = "installing"
+	RuntimeSetupPhaseReady         RuntimeSetupPhase = "ready"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupPhase enum.
+func (e RuntimeSetupPhase) Valid() bool {
+	switch e {
+	case RuntimeSetupPhaseAwaitingOauth:
+		return true
+	case RuntimeSetupPhaseCompleting:
+		return true
+	case RuntimeSetupPhaseFailed:
+		return true
+	case RuntimeSetupPhaseIdle:
+		return true
+	case RuntimeSetupPhaseInstalled:
+		return true
+	case RuntimeSetupPhaseInstalling:
+		return true
+	case RuntimeSetupPhaseReady:
 		return true
 	default:
 		return false
@@ -9536,6 +9635,9 @@ type MailCanvasState struct {
 // MailCanvasStateStatus defines model for MailCanvasState.Status.
 type MailCanvasStateStatus string
 
+// ManagedSetupRuntime Local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+type ManagedSetupRuntime string
+
 // ManifestVersion Immutable strict Semantic Version for a Skill Manifest.
 type ManifestVersion = string
 
@@ -11159,6 +11261,67 @@ type RuntimePresentationEventRecord struct {
 
 	// SegmentId Stable TeamHub identity of the presentation Segment containing this event.
 	SegmentId string `json:"segment_id"`
+}
+
+// RuntimeSetupAction Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs or updates the pinned CLI, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install or login job.
+type RuntimeSetupAction string
+
+// RuntimeSetupError Structured failure reported by the Local Computer during runtime setup.
+type RuntimeSetupError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+}
+
+// RuntimeSetupLoginMethod Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+type RuntimeSetupLoginMethod string
+
+// RuntimeSetupPhase Current lifecycle phase of a managed runtime setup job on the Local Computer.
+type RuntimeSetupPhase string
+
+// RuntimeSetupProgress Byte-level download progress reported while installing a runtime.
+type RuntimeSetupProgress struct {
+	Completed int64  `json:"completed"`
+	Total     *int64 `json:"total,omitempty"`
+}
+
+// RuntimeSetupRequest Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime.
+type RuntimeSetupRequest struct {
+	// Action Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs or updates the pinned CLI, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install or login job.
+	Action RuntimeSetupAction `json:"action"`
+
+	// Code Manual authorization code for submit_code; forwarded to the waiting sign-in process and never persisted or logged.
+	Code *string `json:"code,omitempty"`
+
+	// Method Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+	Method *RuntimeSetupLoginMethod `json:"method,omitempty"`
+
+	// Runtime Local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+	Runtime ManagedSetupRuntime `json:"runtime"`
+}
+
+// RuntimeSetupStatus Current installation and OAuth sign-in state for one managed local runtime on a Computer.
+type RuntimeSetupStatus struct {
+	// AcceptsCode True when the awaiting sign-in flow accepts a manually pasted authorization code via submit_code.
+	AcceptsCode *bool `json:"accepts_code,omitempty"`
+
+	// AuthUrl HTTPS authorization URL the owner can open in a browser to complete OAuth sign-in.
+	AuthUrl *string `json:"auth_url,omitempty"`
+
+	// Error Structured failure reported by the Local Computer during runtime setup.
+	Error *RuntimeSetupError `json:"error,omitempty"`
+
+	// Phase Current lifecycle phase of a managed runtime setup job on the Local Computer.
+	Phase RuntimeSetupPhase `json:"phase"`
+
+	// Progress Byte-level download progress reported while installing a runtime.
+	Progress *RuntimeSetupProgress `json:"progress,omitempty"`
+
+	// Runtime Local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+	Runtime ManagedSetupRuntime `json:"runtime"`
+
+	// UserCode Device authorization code when the provider uses an RFC 8628 device-code flow.
+	UserCode *string `json:"user_code,omitempty"`
 }
 
 // SaveExternalProviderKeyRequest defines model for SaveExternalProviderKeyRequest.
@@ -13352,6 +13515,9 @@ type TestLocalComputerModelSourceJSONRequestBody = ByokTestRequest
 
 // ActOnLocalComputerPermissionJSONRequestBody defines body for ActOnLocalComputerPermission for application/json ContentType.
 type ActOnLocalComputerPermissionJSONRequestBody = ComputerPermissionAction
+
+// ActOnLocalComputerRuntimeSetupJSONRequestBody defines body for ActOnLocalComputerRuntimeSetup for application/json ContentType.
+type ActOnLocalComputerRuntimeSetupJSONRequestBody = RuntimeSetupRequest
 
 // ScanLocalSkillsJSONRequestBody defines body for ScanLocalSkills for application/json ContentType.
 type ScanLocalSkillsJSONRequestBody = LocalSkillScanRequest

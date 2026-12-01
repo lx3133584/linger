@@ -23,6 +23,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityLocalTtsStreamExecute
   | CapabilityModelSource
   | CapabilityDownloadSource
+  | CapabilityRuntimeSetup
   | OperationPrepare
   | ProviderPrepare
   | SessionCompact
@@ -310,6 +311,14 @@ export type CapabilityDownloadSource = LocalSkillCommandIdentity & {
   action: "status" | "set" | "redetect";
   preference?: "auto" | "cn" | "global";
 };
+export type CapabilityRuntimeSetup = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "pi" | "antigravity";
+  action: "status" | "install" | "login" | "submit_code" | "cancel";
+  method?: "browser" | "device";
+  code?: string;
+};
 export type OperationPrepare = OperationIdentity & {
   type: "prepare";
   command_id: Id;
@@ -424,6 +433,8 @@ export type DaemonToAgentEnvelope =
   | CapabilityModelSourceFailed
   | CapabilityDownloadSourceSucceeded
   | CapabilityDownloadSourceFailed
+  | CapabilityRuntimeSetupSucceeded
+  | CapabilityRuntimeSetupFailed
   | OperationPrepared
   | ProviderPrepared
   | SessionCompacted
@@ -1094,6 +1105,22 @@ export type CapabilityDownloadSourceFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "download_source";
   action: "status" | "set" | "redetect";
+  error: AgentRunnerError;
+  outcome: "failed";
+};
+export type CapabilityRuntimeSetupSucceeded = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "pi" | "antigravity";
+  action: "status" | "install" | "login" | "submit_code" | "cancel";
+  status: RuntimeSetupStatus;
+  outcome: "succeeded";
+};
+export type CapabilityRuntimeSetupFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "runtime_setup";
+  runtime: "codex" | "claude" | "pi" | "antigravity";
+  action: "status" | "install" | "login" | "submit_code" | "cancel";
   error: AgentRunnerError;
   outcome: "failed";
 };
@@ -3460,6 +3487,26 @@ export interface DownloadSourceState {
   method?: "env" | "user" | "probe" | "fallback";
   resolved_at?: Timestamp;
   env_forced: boolean;
+}
+export interface RuntimeSetupStatus {
+  runtime: "codex" | "claude" | "pi" | "antigravity";
+  phase:
+    | "idle"
+    | "installing"
+    | "installed"
+    | "awaiting_oauth"
+    | "completing"
+    | "ready"
+    | "failed";
+  auth_url?: string;
+  user_code?: string;
+  accepts_code?: boolean;
+  progress?: RuntimeSetupProgress;
+  error?: AgentRunnerError;
+}
+export interface RuntimeSetupProgress {
+  completed: number;
+  total?: number;
 }
 export interface NativeResumeMeasurement {
   duration_ms: NonNegativeInteger;
