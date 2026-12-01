@@ -282,6 +282,7 @@ export function ComputersPage() {
                 removeMutation.reset();
                 setRemoveComputerId(selectedComputer.computer_id);
               }}
+              tenantId={tenantId}
             />
           ) : requestedComputerId ? (
             <UnavailableComputer

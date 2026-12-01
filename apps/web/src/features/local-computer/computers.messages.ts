@@ -152,6 +152,34 @@ export const computersMessages = defineMessages("computers", {
   signInPageHint: "A sign-in page opens in your browser",
   pasteIntoTerminal: "Paste into Terminal on {computer}",
   runThenSignIn: "Run this, then sign in on the page that opens",
+  autoInstalling: "Installing {app} on {computer}…",
+  autoUpdating: "Updating {app} on {computer}…",
+  autoInstallHint: "Installing automatically — no terminal needed.",
+  autoUpdateHint: "Updating automatically — no terminal needed.",
+  preparingOAuth: "Preparing {app} sign-in link…",
+  openSignInPage: "Open {app} sign-in page",
+  oneClickOAuthHint:
+    "Click below to open the {app} authorization page and connect your subscription.",
+  waitingForOAuth: "Waiting for sign-in to complete in your browser…",
+  deviceCodeLabel: "Verification code",
+  completingSetup: "Finishing {app} setup…",
+  setupRetry: "Try again",
+  setupUnsupportedComputer:
+    "Update Linger on {computer} to enable one-click install and sign-in, or use the command below.",
+  piModelsStep: "Models",
+  piModelsHint:
+    "Configure local models or BYOK API keys for Pi in Settings › Models",
+  piManageModelsPrompt:
+    "Pi runs your local models and custom API keys (BYOK). Manage them in Settings › Models.",
+  piOpenModelsSettings: "Open Settings › Models",
+  pasteAuthCodeLabel: "Authorization code",
+  pasteAuthCodeHint:
+    "If the sign-in page shows a code, paste it here to finish signing in.",
+  pasteAuthCodePlaceholder: "Paste the code from the sign-in page",
+  submitAuthCode: "Continue",
+  submittingAuthCode: "Submitting…",
+  useDeviceCode: "Use a code on another device",
+  useBrowserSignIn: "Use browser on this computer",
 
   // The page the CLI opens to connect a Computer.
   connectName: "Connect {computer}",

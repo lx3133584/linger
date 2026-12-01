@@ -69,6 +69,7 @@ import {
 } from "./computer-readiness";
 import { relativeTime } from "./computer-relative-time";
 import { ComputerRow, ProgressChip, RowMark, StatusDot } from "./computer-row";
+import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { CopyValueButton } from "./computer-setup-instructions";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
@@ -94,6 +95,7 @@ export function ComputerDetail({
   onConnect,
   onOpenAgent,
   onRemove,
+  tenantId,
 }: {
   /** Active runtime from the Computer's current model source when known. */
   activeRuntime?: TeamHubLocalRuntimeType;
@@ -111,6 +113,7 @@ export function ComputerDetail({
   onConnect?: () => void;
   onOpenAgent: (actorId: string) => void;
   onRemove?: () => void;
+  tenantId?: string;
 }) {
   const t = useT();
   const [reportedComputer, setReportedComputer] = useState(latestComputer);
@@ -320,7 +323,9 @@ export function ComputerDetail({
           choosable={setup.choosable}
           computer={computer}
           key={`${setup.app}-${setup.choosable}`}
+          localModelsHref={localModelsHref}
           onClose={() => setSetup(null)}
+          tenantId={tenantId}
         />
       ) : null}
       {cliInstallAvailable && updateOpen ? (
@@ -634,16 +639,26 @@ function ComputerSummary({
         {t(computersMessages.updateApp, { app: appNames[readiness.app] })}
       </Button>
     ) : readiness.kind === "check" ? (
-      <RuntimeCheckCard
-        align="end"
-        app={readiness.app}
-        cliInstallAvailable={cliInstallAvailable}
-        computer={computer}
-      >
-        <Button size="compact" tone="primary">
+      isManagedSetupRuntime(readiness.app) ? (
+        <Button
+          onClick={() => onSetUp(readiness.app)}
+          size="compact"
+          tone="primary"
+        >
           {t(computersMessages.checkAgain)}
         </Button>
-      </RuntimeCheckCard>
+      ) : (
+        <RuntimeCheckCard
+          align="end"
+          app={readiness.app}
+          cliInstallAvailable={cliInstallAvailable}
+          computer={computer}
+        >
+          <Button size="compact" tone="primary">
+            {t(computersMessages.checkAgain)}
+          </Button>
+        </RuntimeCheckCard>
+      )
     ) : readiness.kind === "setUp" ? (
       <Button
         onClick={() => onSetUp(readiness.app, true)}
@@ -1045,6 +1060,18 @@ function HarnessTile({
     <Button onClick={onSetUp} size="compact" tone="primary">
       {t(computersMessages.update)}
     </Button>
+  ) : isManagedSetupRuntime(app) ? (
+    <Hint
+      align="end"
+      floating
+      focusable
+      placement="top"
+      text={runtimeMessage(computer, app, t)}
+    >
+      <Button onClick={onSetUp} size="compact" tone="subtle">
+        {t(computersMessages.checkAgain)}
+      </Button>
+    </Hint>
   ) : (
     <RuntimeCheckCard
       align="end"
