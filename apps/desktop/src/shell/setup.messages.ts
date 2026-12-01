@@ -290,6 +290,8 @@ export const setupMessages = defineMessages("setup", {
     "Your agents run on Codex. Authorize it with your ChatGPT account to continue.",
   signInLeadClaude:
     "Your agents run on Claude Code. Authorize it with your Claude account to continue.",
+  signInLeadAntigravity:
+    "Your agents run on Antigravity. Authorize it with your Google account to continue.",
   signInWaiting: "Waiting for authorization in your browser…",
   signInContinues: "Linger continues by itself once you've signed in.",
   deviceCode: "Enter this code on the sign-in page:",

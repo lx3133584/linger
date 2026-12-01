@@ -30,18 +30,21 @@ import {
   resolveBundledPi,
   semverAtLeast,
 } from "./bundled-pi.js";
+import { localmodelsComputerTool } from "./localmodels-computer.js";
 import {
   probeRuntimesWithDaemon,
   type DaemonRuntimeObservation,
   type DaemonRuntimeStatus,
 } from "./daemon-runtime-probe.js";
+import { installRuntimeWithDaemon } from "./daemon-runtime-setup.js";
 
-export type NativeRuntime = "codex" | "claude" | "pi";
+export type NativeRuntime = "codex" | "claude" | "pi" | "antigravity";
 export type RuntimePreparationOptions = Omit<PreparationOptions, "dependency">;
 export interface RuntimeDependencies {
   run?: typeof runProcess;
   localmodels?: typeof runLocalmodels;
   probeRuntimes?: typeof probeRuntimesWithDaemon;
+  installWithDaemon?: typeof installRuntimeWithDaemon;
   daemonExecutable?: string;
   resolveBundledPi?: typeof resolveBundledPi;
   runtimeBaselines?: Partial<Record<NativeRuntime, string>>;
@@ -168,7 +171,7 @@ function isRuntimeDescriptor(value: unknown): value is RuntimeDescriptor {
   const row = value as Partial<RuntimeDescriptor>;
   return (
     typeof row.runtime === "string" &&
-    ["codex", "claude", "pi"].includes(row.runtime) &&
+    ["codex", "claude", "pi", "antigravity"].includes(row.runtime) &&
     typeof row.installed === "boolean" &&
     typeof row.authenticated === "boolean" &&
     Array.isArray(row.argvPrefix)
@@ -240,6 +243,11 @@ function defaultLoginCommands(
       loginCommand: { executable, args: ["auth", "login"], env: {} },
     };
   }
+  if (runtime === "antigravity") {
+    return {
+      loginCommand: { executable, args: [], env: {} },
+    };
+  }
   return { loginCommand: null };
 }
 
@@ -265,7 +273,7 @@ function isStableBundledPiExecutable(
   return isWithinRoot(bundledPiRoot(home), executable);
 }
 
-const PROFILE_ENV_KEY: Record<NativeRuntime, string> = {
+const PROFILE_ENV_KEY: Partial<Record<NativeRuntime, string>> = {
   codex: "CODEX_HOME",
   claude: "CLAUDE_CONFIG_DIR",
   pi: "PI_CODING_AGENT_DIR",
@@ -285,6 +293,7 @@ export function runtimeProfileEnvFor(
   environment: Readonly<Record<string, string>>,
 ): Record<string, string> {
   const key = PROFILE_ENV_KEY[runtime];
+  if (!key) return {};
   const value = environment[key];
   return value ? { [key]: value } : {};
 }
@@ -347,7 +356,7 @@ export async function readModelSourceRuntimeHints(
     }
     const runtimePaths: Partial<Record<NativeRuntime, string>> = {};
     if (parsed.runtime_paths && typeof parsed.runtime_paths === "object") {
-      for (const runtime of ["codex", "claude", "pi"] as const) {
+      for (const runtime of ["codex", "claude", "pi", "antigravity"] as const) {
         const val = (parsed.runtime_paths as Record<string, unknown>)[runtime];
         if (typeof val === "string" && path.isAbsolute(val)) {
           runtimePaths[runtime] = val;
@@ -372,15 +381,16 @@ function runtimeExecutableNames(
   runtime: NativeRuntime,
   platform: NodeJS.Platform,
 ): string[] {
+  const binName = runtime === "antigravity" ? "agy" : runtime;
   return platform === "win32"
     ? [
-        `${runtime}.exe`,
-        `${runtime}.cmd`,
-        `${runtime}.bat`,
-        `${runtime}.ps1`,
-        runtime,
+        `${binName}.exe`,
+        `${binName}.cmd`,
+        `${binName}.bat`,
+        `${binName}.ps1`,
+        binName,
       ]
-    : [runtime];
+    : [binName];
 }
 
 /**
@@ -417,6 +427,26 @@ export async function discoverManagedRuntimeExecutable(
         if (await isExistingFile(direct)) return direct;
         const nested = path.join(toolDir, version, "bin", name);
         if (await isExistingFile(nested)) return nested;
+      }
+      if (runtime === "codex") {
+        try {
+          const vendorDir = path.join(toolDir, version, "package", "vendor");
+          const triples = await readdir(vendorDir, { withFileTypes: true });
+          for (const triple of triples) {
+            if (!triple.isDirectory()) continue;
+            for (const name of names) {
+              const vendorCandidate = path.join(
+                vendorDir,
+                triple.name,
+                "bin",
+                name,
+              );
+              if (await isExistingFile(vendorCandidate)) return vendorCandidate;
+            }
+          }
+        } catch {
+          // Vendor layout absent for this version.
+        }
       }
     }
   } catch {
@@ -668,7 +698,8 @@ export async function inspectLinkedRuntimeDescriptors(
   dependencies: Pick<RuntimeDependencies, "localmodels"> = {},
 ): Promise<RuntimeDescriptor[]> {
   const choice = await readSetupChoice({ root: instanceRoot });
-  if (choice !== "codex" && choice !== "claude") return [];
+  if (choice !== "codex" && choice !== "claude" && choice !== "antigravity")
+    return [];
   const linked = (await readLinkedRuntimes({ root: instanceRoot })).filter(
     (runtime) => runtime !== choice,
   );
@@ -838,6 +869,61 @@ export async function installNativeRuntime(
     (options.resolveEnv ? await options.resolveEnv() : undefined);
   const effectiveOptions: RuntimePreparationOptions =
     effectiveEnv !== undefined ? { ...options, env: effectiveEnv } : options;
+
+  // Delegate to `linger-computer-daemon runtime-setup install --jsonl` so Setup
+  // shares the exact same Go `runtimesetup.Manager` + `localmodels harness`
+  // install engine as Web Settings. Skip only when tests inject a mock
+  // `localmodels` runner directly without requesting daemon delegation.
+  if (!dependencies.localmodels || dependencies.installWithDaemon) {
+    const installViaDaemon =
+      dependencies.installWithDaemon ?? installRuntimeWithDaemon;
+    const pinned = pinnedToolSource();
+    const computerTool = pinned
+      ? await localmodelsComputerTool(options.home, pinned, {
+          signal: options.signal,
+        }).catch((error: unknown) => {
+          options.signal.throwIfAborted();
+          void error;
+          return undefined;
+        })
+      : undefined;
+    const daemonResult = await installViaDaemon({
+      runtime,
+      harnessRoot: root(options.home),
+      ...(computerTool ? { tool: computerTool } : {}),
+      nodeExecutable: process.execPath,
+      env: effectiveEnv ?? process.env,
+      daemonExecutable: dependencies.daemonExecutable,
+      platform: options.platform,
+      signal: options.signal,
+      onEvent: options.onEvent,
+    });
+    if (daemonResult) {
+      const executable = daemonResult.executable ?? null;
+      const descriptor: RuntimeDescriptor = {
+        runtime,
+        executable,
+        argvPrefix: [],
+        installed: daemonResult.installed,
+        authenticated: daemonResult.authenticated,
+        authMode: daemonResult.authenticated ? "authenticated" : null,
+        status: daemonResult.authenticated
+          ? "ready"
+          : "authentication_required",
+        version: daemonResult.version ?? null,
+        ...(executable
+          ? defaultLoginCommands(runtime, executable)
+          : { loginCommand: null }),
+      };
+      return {
+        code: 0,
+        state: "ready",
+        message: `${runtime} is installed. Authentication will be checked separately.`,
+        details: { executable: executable ?? runtime, descriptor },
+      };
+    }
+  }
+
   const tool = dependencies.localmodels ?? runLocalmodels;
   const plans = path.join(path.resolve(options.home), "setup", "harness-plans");
   await privateDirectory(plans);
@@ -994,6 +1080,7 @@ export async function inspectRuntimeWithDaemon(
   const probe = dependencies.probeRuntimes ?? probeRuntimesWithDaemon;
   const observations = await probe({
     runtimes: [runtime],
+    harnessRoot: root(options.home),
     includeBundled: true,
     env: { ...process.env, ...options.env },
     daemonExecutable: dependencies.daemonExecutable,

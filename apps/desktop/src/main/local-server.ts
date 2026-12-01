@@ -266,14 +266,20 @@ export interface Transfer {
 // What to install, chosen on the setup page; the installer applies it at once.
 export interface LocalServerPlan {
   // "local" runs tasks on an inference model deployed on this computer.
-  readonly runtime: "recommended" | "codex" | "claude" | "pi" | "local";
+  readonly runtime:
+    | "recommended"
+    | "codex"
+    | "claude"
+    | "pi"
+    | "antigravity"
+    | "local";
   // Optional BYOK configuration connected directly to Linger's bundled Pi.
   readonly byok?: SetupByokConfig;
   // Provider keys edited on the page, saved before the installer runs.
   readonly keys?: ProviderKeyChanges;
   // Other subscription runtimes signed in here that the installation also
-  // configures beside the one it runs by default (codex or claude only).
-  readonly linkedRuntimes?: readonly ("codex" | "claude")[];
+  // configures beside the one it runs by default (codex, claude, or antigravity).
+  readonly linkedRuntimes?: readonly ("codex" | "claude" | "antigravity")[];
   // The local model picked on the page (`<catalog id>:<quant>`); the local
   // runtime installs exactly it.
   readonly localModel?: string;
@@ -367,7 +373,7 @@ export interface LocalServerLocation {
   readonly minFreeBytes?: number;
 }
 
-export type LocalRuntime = "codex" | "claude" | "pi";
+export type LocalRuntime = "codex" | "claude" | "pi" | "antigravity";
 
 // The AI runtime's own sign-in, which the installer runs; while the setup
 // page waits for it. No secret passes through here: the person signs in on
@@ -2529,6 +2535,7 @@ export class LocalServerModule implements Module {
       "codex",
       "claude",
       "pi",
+      "antigravity",
     ]);
     const runtimes: SetupDetectedRuntime[] = Array.isArray(report.runtimes)
       ? report.runtimes.flatMap((entry): SetupDetectedRuntime[] => {
@@ -2791,7 +2798,9 @@ export class LocalServerModule implements Module {
       ? "byok"
       : plan.runtime === "local"
         ? "local"
-        : plan.runtime === "codex" || plan.runtime === "claude"
+        : plan.runtime === "codex" ||
+            plan.runtime === "claude" ||
+            plan.runtime === "antigravity"
           ? "subscription"
           : undefined;
     this.#attempt += 1;
@@ -7411,7 +7420,9 @@ export class InstallerApi {
               )
             : plan.runtime;
       const linkedRuntimes =
-        setupChoice === "codex" || setupChoice === "claude"
+        setupChoice === "codex" ||
+        setupChoice === "claude" ||
+        setupChoice === "antigravity"
           ? (plan.linkedRuntimes ?? []).filter(
               (runtime) => runtime !== setupChoice,
             )
@@ -7896,7 +7907,10 @@ function byokProxyTargetUrl(baseUrl: string | undefined): string | undefined {
 const setupRuntime = (choice: string | undefined): LocalRuntime | undefined =>
   choice === "local-models"
     ? "pi"
-    : choice === "codex" || choice === "claude" || choice === "pi"
+    : choice === "codex" ||
+        choice === "claude" ||
+        choice === "pi" ||
+        choice === "antigravity"
       ? choice
       : undefined;
 

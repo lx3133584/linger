@@ -3689,6 +3689,76 @@
                     ></button>
                   </div>
                 </div>
+                <div
+                  class="choice runtime rt"
+                  data-runtime="antigravity"
+                  role="listitem"
+                >
+                  <span class="tile" aria-hidden="true"
+                    ><img class="brand" src="/harness-antigravity.svg" alt=""
+                  /></span>
+                  <div class="text">
+                    <strong>Antigravity</strong
+                    ><span class="sub" data-runtime-sub></span>
+                  </div>
+                  <div class="runtime-act">
+                    <button
+                      type="button"
+                      class="change"
+                      data-runtime-install
+                      data-t="install"
+                    ></button>
+                    <button
+                      type="button"
+                      class="change"
+                      data-runtime-signin
+                      data-t="signIn"
+                    ></button>
+                    <div
+                      class="runtime-progress"
+                      role="progressbar"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      hidden
+                    >
+                      <div class="track"><div class="fill"></div></div>
+                      <span class="pct"></span>
+                    </div>
+                    <span class="runtime-wait" hidden
+                      ><span class="spinner"></span
+                      ><span data-t="inYourBrowser"></span></span
+                    ><button
+                      type="button"
+                      class="link quiet"
+                      data-runtime-cancel
+                      hidden
+                      data-t="cancel"
+                    ></button>
+                    <span
+                      class="badge"
+                      data-ok="true"
+                      data-runtime-done
+                      hidden
+                    ></span>
+                  </div>
+                  <div class="runtime-extra" data-runtime-extra hidden>
+                    <span class="runtime-code" data-runtime-code hidden
+                      ><span data-t="enterCode"></span>
+                      <strong data-runtime-code-value></strong></span
+                    ><button
+                      type="button"
+                      class="link quiet"
+                      data-runtime-open
+                      data-t="openInBrowser"
+                    ></button
+                    ><button
+                      type="button"
+                      class="link quiet"
+                      data-runtime-copy="url"
+                      data-t="copyLink"
+                    ></button>
+                  </div>
+                </div>
               </div>
               <div class="byok-box" id="byok-row" data-in hidden>
                 <div class="grp byok-fields" id="byok-fields"></div>
@@ -4002,6 +4072,20 @@
                     aria-hidden="true"
                   />
                   <span>Pi</span>
+                </button>
+                <button
+                  class="secondary"
+                  data-switch="antigravity"
+                  data-detected="false"
+                  type="button"
+                >
+                  <img
+                    class="harness-icon"
+                    src="/harness-antigravity.svg"
+                    alt=""
+                    aria-hidden="true"
+                  />
+                  <span>Antigravity</span>
                 </button>
               </div>
               <form class="signin-byok" id="runtime-signin-byok" hidden>
@@ -4797,6 +4881,7 @@
         codex: "Codex",
         claude: "Claude Code",
         pi: "Pi",
+        antigravity: "Antigravity",
       };
       // The installing steps, as the main process reports them; it says
       // which of them this installation shows.
@@ -6333,6 +6418,7 @@
         codex: "signInLeadCodex",
         claude: "signInLeadClaude",
         pi: "signInLeadPi",
+        antigravity: "signInLeadAntigravity",
       };
       // The page's own words for why a sign-in ended; the installer's
       // message is the fallback for anything else.
@@ -7172,7 +7258,7 @@
         // checking; a local model that turned out not to fit stays put.
         const localOpen = localUsable || (pending && !behind);
         const rows = runtimeRows(local);
-        const signedIn = ["codex", "claude"].filter(
+        const signedIn = ["codex", "claude", "antigravity"].filter(
           (runtime) => rows[runtime]?.signedIn,
         );
         const working = Object.values(rows).find(
@@ -7399,7 +7485,7 @@
           : esc(t(behind ? "continueSetup" : "install"));
         if ($("local-install-label").innerHTML !== label)
           $("local-install-label").innerHTML = label;
-        const order = ["codex", "claude"].filter((runtime) =>
+        const order = ["codex", "claude", "antigravity"].filter((runtime) =>
           signedIn.includes(runtime),
         );
         // One short line under the button, on step 2 only.
@@ -7409,7 +7495,7 @@
             ? ""
             : working
               ? t("planWaitRuntime", { runtime: RUNTIMES[working.runtime] })
-              : order.length === 2
+              : order.length >= 2
                 ? t("planBoth", { first: RUNTIMES[order[0]] })
                 : order.length
                   ? ""

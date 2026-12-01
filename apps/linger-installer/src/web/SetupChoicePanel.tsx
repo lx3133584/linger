@@ -53,7 +53,12 @@ export function SetupChoicePanel({
     : choice === "local-models"
       ? report.localModels.estimate.model || "Local models"
       : choice
-        ? { codex: "Codex", claude: "Claude Code", pi: "Pi" }[choice]
+        ? {
+            codex: "Codex",
+            claude: "Claude Code",
+            pi: "Pi",
+            antigravity: "Antigravity",
+          }[choice]
         : "";
   const byokIncomplete =
     isByok && (!byok.modelId.trim() || Boolean(byokAddressProblem(byok)));
@@ -128,9 +133,12 @@ export function SetupChoicePanel({
                   <span>
                     <strong>
                       {
-                        { codex: "Codex", claude: "Claude Code", pi: "Pi" }[
-                          option
-                        ]
+                        {
+                          codex: "Codex",
+                          claude: "Claude Code",
+                          pi: "Pi",
+                          antigravity: "Antigravity",
+                        }[option]
                       }
                     </strong>
                     {report.recommendation === option ? " · Recommended" : ""}

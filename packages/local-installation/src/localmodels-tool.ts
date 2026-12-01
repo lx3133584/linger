@@ -51,7 +51,9 @@ export type LocalmodelsToolSource = PublishedServiceSource & {
   version?: string;
   sourceCommit: string;
   manifestSha256: string;
-  runtimeBaselines?: Partial<Record<"codex" | "claude" | "pi", string>>;
+  runtimeBaselines?: Partial<
+    Record<"codex" | "claude" | "pi" | "antigravity", string>
+  >;
 };
 interface ToolManifest {
   schemaVersion: number;
@@ -94,15 +96,17 @@ export function validateToolSource(value: unknown): LocalmodelsToolSource {
     );
   const rawBaselines = extra.runtimeBaselines;
   let runtimeBaselines:
-    | Partial<Record<"codex" | "claude" | "pi", string>>
+    | Partial<Record<"codex" | "claude" | "pi" | "antigravity", string>>
     | undefined;
   if (
     rawBaselines &&
     typeof rawBaselines === "object" &&
     !Array.isArray(rawBaselines)
   ) {
-    const parsed: Partial<Record<"codex" | "claude" | "pi", string>> = {};
-    for (const key of ["codex", "claude", "pi"] as const) {
+    const parsed: Partial<
+      Record<"codex" | "claude" | "pi" | "antigravity", string>
+    > = {};
+    for (const key of ["codex", "claude", "pi", "antigravity"] as const) {
       const candidate = (rawBaselines as Record<string, unknown>)[key];
       if (typeof candidate === "string" && candidate.trim()) {
         parsed[key] = candidate.trim();

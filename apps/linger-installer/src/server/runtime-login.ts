@@ -1,13 +1,20 @@
 import { usesBrowserOAuth } from "@linger/local-installation/runtime-login-mode";
 import { stripVTControlCharacters } from "node:util";
 import { spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
 import {
   inspectRuntime,
   type NativeRuntime,
 } from "@linger/local-installation/managed-runtimes";
+import {
+  parseDaemonRuntimeSetupEvent,
+  spawnDaemonRuntimeLogin,
+} from "@linger/local-installation/daemon-runtime-setup";
 import { managedRuntimeEnvironment } from "@linger/local-installation/managed-codex";
 import type { components } from "@linger/wire-contracts/linger-installer/types";
-type Snapshot = components["schemas"]["RuntimeLogin"];
+type Snapshot = components["schemas"]["RuntimeLogin"] & {
+  browserCaptured?: boolean;
+};
 /** Codex's two logins: the one that calls back to this computer, or a device code. */
 export type LoginMethod = "browser" | "device";
 export interface RuntimeLoginInput {
@@ -20,6 +27,7 @@ type Input = RuntimeLoginInput;
 interface Session {
   runtime: NativeRuntime;
   method: LoginMethod | undefined;
+  daemonBacked: boolean;
   snapshot: Snapshot;
   child: ChildProcess;
   timer: ReturnType<typeof setTimeout>;
@@ -59,6 +67,9 @@ export class RuntimeLoginManager {
     private environment: (input: Input) => Promise<NodeJS.ProcessEnv> = (
       input,
     ) => managedRuntimeEnvironment(input.home, input.root),
+    private spawnDaemonLogin:
+      | typeof spawnDaemonRuntimeLogin
+      | null = spawnDaemonRuntimeLogin,
   ) {}
   private async probe(input: Input, signal?: AbortSignal) {
     const env = {
@@ -126,8 +137,11 @@ export class RuntimeLoginManager {
         !/^[A-Za-z0-9._~+/#=-]{1,4096}$/.test(code)
       )
         throw new Error("Invalid authorization code or inactive login");
+      const payload = session.daemonBacked
+        ? `${JSON.stringify({ action: "submit_code", code })}\n`
+        : `${code}\n`;
       await new Promise<void>((resolve, reject) => {
-        stdin.write(code + "\n", (error) => {
+        stdin.write(payload, (error) => {
           if (error)
             reject(
               new Error(
@@ -182,6 +196,125 @@ export class RuntimeLoginManager {
         message:
           "Native browser sign-in is unavailable for this runtime. You can sign in later.",
       };
+    const harnessRoot = path.join(
+      path.resolve(input.home),
+      "runtime",
+      "harness",
+    );
+    const daemonChild =
+      this.spawnDaemonLogin && this.inspect === inspectRuntime
+        ? this.spawnDaemonLogin({
+            runtime: input.runtime,
+            harnessRoot,
+            ...(state.executable && path.isAbsolute(state.executable)
+              ? { executable: state.executable }
+              : {}),
+            ...(login ? { method: login } : {}),
+            env,
+            platform: this.platform,
+          })
+        : null;
+    if (daemonChild) {
+      const session: Session = {
+        runtime: input.runtime,
+        method: login,
+        daemonBacked: true,
+        child: daemonChild,
+        snapshot: { state: "starting" },
+        timer: setTimeout(() => {
+          this.stop(input.instance);
+          session.snapshot = {
+            state: "failed",
+            reason: "timed_out",
+            message: "Sign-in timed out. Retry or sign in later.",
+          };
+          this.sessions.set(input.instance, session);
+        }, this.timeoutMs),
+      };
+      session.timer.unref();
+      this.sessions.set(input.instance, session);
+      let lineBuf = "";
+      const handleDaemonLine = (rawLine: string) => {
+        if (session.snapshot.state === "failed") return;
+        const event = parseDaemonRuntimeSetupEvent(rawLine);
+        if (!event) return;
+        if (event.event === "status" && event.status) {
+          const st = event.status;
+          if (st.phase === "awaiting_oauth" && st.auth_url) {
+            session.snapshot = {
+              ...session.snapshot,
+              state: "waiting_user",
+              url: st.auth_url,
+              ...(st.user_code ? { deviceCode: st.user_code } : {}),
+              acceptsCode: st.accepts_code === true,
+              ...(event.browser_captured ? { browserCaptured: true } : {}),
+            };
+          } else if (st.phase === "ready") {
+            session.snapshot = { state: "ready" };
+          } else if (st.phase === "failed") {
+            session.snapshot = {
+              state: "failed",
+              reason:
+                st.error?.code === "RUNTIME_LOGIN_TIMEOUT"
+                  ? "timed_out"
+                  : "ended",
+              message:
+                st.error?.message ||
+                "Sign-in was not completed. Retry or sign in later.",
+            };
+          }
+          return;
+        }
+        if (event.event === "error") {
+          session.snapshot = {
+            state: "failed",
+            reason:
+              event.code === "RUNTIME_LOGIN_TIMEOUT" ? "timed_out" : "ended",
+            message:
+              event.message ||
+              "Sign-in was not completed. Retry or sign in later.",
+          };
+        }
+      };
+      daemonChild.stdout?.on("data", (chunk: Buffer) => {
+        lineBuf += chunk.toString("utf8");
+        for (;;) {
+          const nl = lineBuf.indexOf("\n");
+          if (nl < 0) break;
+          handleDaemonLine(lineBuf.slice(0, nl));
+          lineBuf = lineBuf.slice(nl + 1);
+        }
+      });
+      const timedOut = () => session.snapshot.reason === "timed_out";
+      const failed = () => {
+        if (timedOut() || session.snapshot.state === "ready") return;
+        session.snapshot = {
+          state: "failed",
+          reason: "ended",
+          message: "Native sign-in ended. Retry or sign in later.",
+        };
+      };
+      daemonChild.once("error", failed);
+      daemonChild.stdin?.on("error", failed);
+      daemonChild.once("close", () => {
+        clearTimeout(session.timer);
+        if (lineBuf.trim()) handleDaemonLine(lineBuf);
+        lineBuf = "";
+        if (session.snapshot.state === "ready" || timedOut()) return;
+        void this.probe(input)
+          .then(({ state: nextState }) => {
+            if (nextState.ready) session.snapshot = { state: "ready" };
+            else if (!timedOut() && session.snapshot.state !== "failed")
+              session.snapshot = {
+                state: "failed",
+                reason: "ended",
+                message: "Sign-in was not completed. Retry or sign in later.",
+              };
+          })
+          .catch(failed);
+      });
+      return structuredClone(session.snapshot);
+    }
     const descriptor =
       login === "device"
         ? state.descriptor.deviceLoginCommand
@@ -211,6 +344,7 @@ export class RuntimeLoginManager {
     const session: Session = {
       runtime: input.runtime,
       method: login,
+      daemonBacked: false,
       child,
       snapshot: { state: "starting" },
       timer: setTimeout(() => {
@@ -237,14 +371,20 @@ export class RuntimeLoginManager {
           const allowed =
             input.runtime === "codex"
               ? allowedCodexUrl(url, login === "browser")
-              : (url.hostname === "claude.com" &&
-                  url.pathname === "/cai/oauth/authorize") ||
-                ([
-                  "claude.ai",
-                  "platform.claude.com",
-                  "console.anthropic.com",
-                ].includes(url.hostname) &&
-                  url.pathname.startsWith("/oauth/"));
+              : input.runtime === "antigravity"
+                ? url.hostname === "accounts.google.com" ||
+                  url.hostname === "google.com" ||
+                  url.hostname.endsWith(".google.com") ||
+                  url.hostname === "antigravity.google" ||
+                  url.hostname.endsWith(".antigravity.google")
+                : (url.hostname === "claude.com" &&
+                    url.pathname === "/cai/oauth/authorize") ||
+                  ([
+                    "claude.ai",
+                    "platform.claude.com",
+                    "console.anthropic.com",
+                  ].includes(url.hostname) &&
+                    url.pathname.startsWith("/oauth/"));
           if (!allowed || url.username || url.password || url.port) continue;
           session.snapshot = {
             ...session.snapshot,

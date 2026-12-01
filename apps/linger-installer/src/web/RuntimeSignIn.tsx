@@ -95,6 +95,8 @@ export function RuntimeSignIn({
         "claude.com",
         "platform.claude.com",
         "console.anthropic.com",
+        "accounts.google.com",
+        "antigravity.google",
       ].includes(url.hostname)
     )
       return;

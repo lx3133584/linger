@@ -318,7 +318,13 @@ const rows = (
   claude: Partial<SetupRuntimeRow> = {},
   codex: Partial<SetupRuntimeRow> = {},
   pi: Partial<SetupRuntimeRow> = {},
-) => [row("claude", claude), row("codex", codex), row("pi", pi)];
+  antigravity: Partial<SetupRuntimeRow> = {},
+) => [
+  row("claude", claude),
+  row("codex", codex),
+  row("pi", pi),
+  row("antigravity", antigravity),
+];
 const card = (value: string) =>
   document.querySelector<HTMLButtonElement>(
     `.source-card[data-value="${value}"]`,
@@ -1149,14 +1155,14 @@ describe("setup page subscription runtimes", () => {
       "welcome",
     );
     open("subscription");
-    // Claude Code and Codex only; Pi installs by itself when it is needed.
+    // Claude Code, Codex, and Antigravity only; Pi installs by itself when it is needed.
     expect(
       [...document.querySelectorAll<HTMLElement>(".choice.runtime")].map(
         (el) => el.dataset.runtime,
       ),
-    ).toEqual(["claude", "codex"]);
+    ).toEqual(["claude", "codex", "antigravity"]);
     // A name and one status line each: no plans, versions or roles.
-    for (const runtime of ["claude", "codex"])
+    for (const runtime of ["claude", "codex", "antigravity"])
       expect(inRow(runtime, "[data-runtime-sub]").textContent).toBe(
         "Not installed",
       );

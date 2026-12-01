@@ -40,10 +40,12 @@ export interface ByokEndpoint {
   apiKey?: string;
 }
 
+export type ByokRuntime = "codex" | "claude" | "pi";
+
 export interface ByokConfiguration extends ByokEndpoint {
   modelId: string;
   contextWindow?: number;
-  runtime?: NativeRuntime;
+  runtime?: ByokRuntime;
 }
 
 export interface ByokCheckOutcome {

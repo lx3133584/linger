@@ -32,6 +32,7 @@ export const SETUP_RUNTIMES: readonly NativeRuntime[] = [
   "codex",
   "claude",
   "pi",
+  "antigravity",
 ];
 export function setupRuntime(value: string): NativeRuntime {
   if (!(SETUP_RUNTIMES as readonly string[]).includes(value))
