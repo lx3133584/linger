@@ -344,3 +344,51 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
   expect(harnessHint).toHaveClass("left-0");
   expect(harnessHint).not.toHaveClass("-translate-x-1/2");
 });
+
+it("offers an optional Update button on a ready harness only when available_version is present", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-2",
+    display_name: "Studio Mac",
+    status: "online",
+    platform: "darwin",
+    daemon_version: "0.77.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [
+      {
+        type: "codex",
+        status: "ready",
+        version: "0.171.0",
+        available_version: "0.180.0",
+        models: [],
+      },
+      {
+        type: "claude",
+        status: "ready",
+        version: "2.1.326",
+        models: [],
+      },
+    ],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      agentAvailabilities={new Map()}
+      computer={computer}
+      onOpenAgent={vi.fn()}
+      onRemove={vi.fn()}
+    />,
+  );
+
+  const harnessRegion = screen.getByRole("region", { name: "Harness" });
+  const updateButtons = screen.getAllByRole("button", { name: "Update" });
+  expect(updateButtons).toHaveLength(1);
+  expect(harnessRegion).toHaveTextContent("Ready");
+  expect(
+    screen.getByRole("tooltip", {
+      hidden: true,
+      name: "Update Codex to 0.180.0",
+    }),
+  ).toBeInTheDocument();
+});

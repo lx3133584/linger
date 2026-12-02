@@ -5063,6 +5063,8 @@ export interface components {
       status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
       /** @description Observed diagnostic value; never a compatibility gate. */
       version?: string;
+      /** @description Newer pinned version available for one-click update on this Computer when strictly higher than the active version. */
+      available_version?: string;
       error_code?: components["schemas"]["LocalRuntimeDiagnosticErrorCode"];
       message?: string;
       models: components["schemas"]["AgentModel"][];
@@ -6522,10 +6524,15 @@ export interface components {
      */
     ManagedSetupRuntime: "codex" | "claude" | "pi" | "antigravity";
     /**
-     * @description Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs or updates the pinned CLI, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install or login job.
+     * @description Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
      * @enum {string}
      */
-    RuntimeSetupAction: "install" | "login" | "submit_code" | "cancel";
+    RuntimeSetupAction:
+      | "install"
+      | "update"
+      | "login"
+      | "submit_code"
+      | "cancel";
     /**
      * @description Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
      * @enum {string}

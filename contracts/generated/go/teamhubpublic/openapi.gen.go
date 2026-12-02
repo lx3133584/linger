@@ -4847,6 +4847,7 @@ const (
 	RuntimeSetupActionInstall    RuntimeSetupAction = "install"
 	RuntimeSetupActionLogin      RuntimeSetupAction = "login"
 	RuntimeSetupActionSubmitCode RuntimeSetupAction = "submit_code"
+	RuntimeSetupActionUpdate     RuntimeSetupAction = "update"
 )
 
 // Valid indicates whether the value is a known member of the RuntimeSetupAction enum.
@@ -4859,6 +4860,8 @@ func (e RuntimeSetupAction) Valid() bool {
 	case RuntimeSetupActionLogin:
 		return true
 	case RuntimeSetupActionSubmitCode:
+		return true
+	case RuntimeSetupActionUpdate:
 		return true
 	default:
 		return false
@@ -8389,11 +8392,13 @@ type LocalComputerPage struct {
 
 // LocalComputerRuntime defines model for LocalComputerRuntime.
 type LocalComputerRuntime struct {
-	ErrorCode *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
-	Message   *string                          `json:"message,omitempty"`
-	Models    []AgentModel                     `json:"models"`
-	Status    LocalRuntimeDiagnosticStatus     `json:"status"`
-	Type      LocalRuntimeType                 `json:"type"`
+	// AvailableVersion Newer pinned version available for one-click update on this Computer when strictly higher than the active version.
+	AvailableVersion *string                          `json:"available_version,omitempty"`
+	ErrorCode        *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Message          *string                          `json:"message,omitempty"`
+	Models           []AgentModel                     `json:"models"`
+	Status           LocalRuntimeDiagnosticStatus     `json:"status"`
+	Type             LocalRuntimeType                 `json:"type"`
 
 	// Version Observed diagnostic value; never a compatibility gate.
 	Version *string `json:"version,omitempty"`
@@ -11263,7 +11268,7 @@ type RuntimePresentationEventRecord struct {
 	SegmentId string `json:"segment_id"`
 }
 
-// RuntimeSetupAction Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs or updates the pinned CLI, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install or login job.
+// RuntimeSetupAction Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
 type RuntimeSetupAction string
 
 // RuntimeSetupError Structured failure reported by the Local Computer during runtime setup.
@@ -11287,7 +11292,7 @@ type RuntimeSetupProgress struct {
 
 // RuntimeSetupRequest Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime.
 type RuntimeSetupRequest struct {
-	// Action Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs or updates the pinned CLI, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install or login job.
+	// Action Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
 	Action RuntimeSetupAction `json:"action"`
 
 	// Code Manual authorization code for submit_code; forwarded to the waiting sign-in process and never persisted or logged.

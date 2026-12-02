@@ -1923,10 +1923,17 @@ done
 		t.Fatalf("explicit pi precedence: got version=%q exe=%q, want 1.8.0 at %q", got.Version, got.ExecutablePath, canonical(explicitPi))
 	}
 
-	// 2. User PATH 1.6 beats strictly newer harness 1.7 and bundled 1.5.2.
+	// 2. Strictly newer harness 1.7 beats older user PATH 1.6 and bundled 1.5.2,
+	//    while equal or newer user PATH wins over harness.
 	got = discoverPi(nil, userBin)
-	if got.Version != "1.6.0" || got.ExecutablePath != canonical(pathPi) {
-		t.Fatalf("user PATH vs harness 1.7: got version=%q exe=%q, want 1.6.0 at %q", got.Version, got.ExecutablePath, canonical(pathPi))
+	if got.Version != "1.7.0" || got.ExecutablePath != canonical(harnessNewerPi) {
+		t.Fatalf("user PATH 1.6 vs harness 1.7: got version=%q exe=%q, want 1.7.0 at %q", got.Version, got.ExecutablePath, canonical(harnessNewerPi))
+	}
+	newerUserBin := filepath.Join(root, "user-bin-newer")
+	newerPathPi := writeFakePi(filepath.Join(newerUserBin, "pi"), "1.7.0")
+	got = discoverPi(nil, newerUserBin)
+	if got.Version != "1.7.0" || got.ExecutablePath != canonical(newerPathPi) {
+		t.Fatalf("equal user PATH 1.7 vs harness 1.7: got version=%q exe=%q, want 1.7.0 at %q", got.Version, got.ExecutablePath, canonical(newerPathPi))
 	}
 
 	// 3. Strictly newer harness 1.7 beats bundled 1.5.2 when user PATH is empty.
@@ -1935,11 +1942,15 @@ done
 		t.Fatalf("harness 1.7 vs bundled 1.5.2: got version=%q exe=%q, want 1.7.0 at %q", got.Version, got.ExecutablePath, canonical(harnessNewerPi))
 	}
 
-	// 4. Legacy harness 1.2 and equal harness 1.5.2 lose to bundled 1.5.2 even
-	//    when model-source.json names harness 1.2 or configured names the
-	//    bundled-pi wrapper.
+	// 4. Legacy harness 1.2 and equal harness 1.5.2 lose to user PATH 1.6 and
+	//    to bundled 1.5.2 even when model-source.json names harness 1.2 or
+	//    configured names the bundled-pi wrapper.
 	if err := os.RemoveAll(filepath.Join(harness, "tools", "pi", "1.7.0")); err != nil {
 		t.Fatal(err)
+	}
+	got = discoverPi(nil, userBin)
+	if got.Version != "1.6.0" || got.ExecutablePath != canonical(pathPi) {
+		t.Fatalf("user PATH 1.6 vs older harness 1.5.2: got version=%q exe=%q, want 1.6.0 at %q", got.Version, got.ExecutablePath, canonical(pathPi))
 	}
 	overlayDoc, err := json.Marshal(map[string]any{
 		"schema":        "localmodels.model-source/v1",

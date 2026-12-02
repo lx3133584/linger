@@ -92,6 +92,11 @@ const serviceFeatureOperationBackgroundWait = "operation_background_wait"
 // seven-value set in runtime diagnostics and model source status.
 const serviceFeatureDynamicReasoningEfforts = "dynamic_reasoning_efforts"
 
+// serviceFeatureRuntimeAvailableVersion in runner.welcome's service_features
+// says the Agent Service accepts available_version on RuntimeDiagnostic rows.
+// Older services enforce additionalProperties: false and close the connection.
+const serviceFeatureRuntimeAvailableVersion = "runtime_available_version"
+
 // serviceFeatureLocalModelsAdmissionV2 in runner.welcome's service_features
 // says the Agent Service accepts elastic admission metadata on LocalModel,
 // LocalModelError, and LocalModelActionRefusal rows. Older services close the

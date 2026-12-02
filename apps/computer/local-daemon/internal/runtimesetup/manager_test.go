@@ -483,3 +483,69 @@ func TestWindowsBrowserCaptureHookProtectsQuerySeparators(t *testing.T) {
 		t.Fatalf("Windows capture hook must use delayed expansion to preserve '&' in OAuth URLs, got:\n%s", content)
 	}
 }
+
+func TestManagerUpdateActionRunsWhenAlreadyReadyAndPreservesFailure(t *testing.T) {
+	t.Run("update runs installer even while ready and resolves ready", func(t *testing.T) {
+		ran := false
+		refreshed := false
+		manager := New(Options{
+			CurrentStatus: func(string) string { return "ready" },
+			InstallRunner: func(_ context.Context, runtimeKind string, _ map[string]string, onProgress func(int64, int64)) error {
+				ran = runtimeKind == "codex"
+				onProgress(512, 1024)
+				return nil
+			},
+			RefreshDiagnostics: func(context.Context) { refreshed = true },
+		})
+		defer manager.Close()
+
+		initial, err := manager.Act(context.Background(), ActRequest{Runtime: "codex", Action: "update"})
+		if err != nil || initial.Phase != "installing" {
+			t.Fatalf("update initial = (%+v, %v), want installing", initial, err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			st, err := manager.Act(context.Background(), ActRequest{Runtime: "codex", Action: "status"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Phase == "ready" {
+				if !ran || !refreshed {
+					t.Fatalf("expected ran=%v refreshed=%v", ran, refreshed)
+				}
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for ready update to finish")
+	})
+
+	t.Run("failed update on ready runtime stays visible via status instead of masking as ready", func(t *testing.T) {
+		manager := New(Options{
+			CurrentStatus: func(string) string { return "ready" },
+			InstallRunner: func(context.Context, string, map[string]string, func(int64, int64)) error {
+				return errors.New("network unreachable")
+			},
+		})
+		defer manager.Close()
+
+		if _, err := manager.Act(context.Background(), ActRequest{Runtime: "codex", Action: "update"}); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			st, err := manager.Act(context.Background(), ActRequest{Runtime: "codex", Action: "status"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Phase == "failed" {
+				if st.Error == nil || st.Error.Code != "RUNTIME_UPDATE_FAILED" {
+					t.Fatalf("unexpected error = %+v", st.Error)
+				}
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for failed update status")
+	})
+}

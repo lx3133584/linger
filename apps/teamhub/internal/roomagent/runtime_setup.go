@@ -24,6 +24,7 @@ type LocalRuntimeSetupAction string
 const (
 	LocalRuntimeSetupStatusAction     LocalRuntimeSetupAction = "status"
 	LocalRuntimeSetupInstallAction    LocalRuntimeSetupAction = "install"
+	LocalRuntimeSetupUpdateAction     LocalRuntimeSetupAction = "update"
 	LocalRuntimeSetupLoginAction      LocalRuntimeSetupAction = "login"
 	LocalRuntimeSetupSubmitCodeAction LocalRuntimeSetupAction = "submit_code"
 	LocalRuntimeSetupCancelAction     LocalRuntimeSetupAction = "cancel"

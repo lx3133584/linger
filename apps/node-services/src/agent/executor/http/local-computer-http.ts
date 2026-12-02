@@ -1256,6 +1256,7 @@ const parseRuntimeSetupRequest = (
     ) ||
     !isSupportedLocalRuntimeType(value.runtime) ||
     (value.action !== "install" &&
+      value.action !== "update" &&
       value.action !== "login" &&
       value.action !== "submit_code" &&
       value.action !== "cancel") ||

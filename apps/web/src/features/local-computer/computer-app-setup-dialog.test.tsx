@@ -272,7 +272,7 @@ describe("AppSetupDialog zero-terminal setup", () => {
     expect(post).toHaveBeenCalledWith(
       "/v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup",
       expect.objectContaining({
-        body: { runtime: "antigravity", action: "install" },
+        body: { runtime: "antigravity", action: "update" },
       }),
     );
     expect(screen.getByRole("status")).toHaveTextContent(
@@ -434,5 +434,159 @@ describe("AppSetupDialog zero-terminal setup", () => {
       name: "Open Settings › Models",
     });
     expect(modelsLink).toHaveAttribute("href", "/settings/models");
+  });
+
+  it("runs action=update for a ready runtime with available_version and closes when ready", async () => {
+    vi.useFakeTimers();
+    const post = vi.fn().mockResolvedValueOnce({
+      data: {
+        runtime: "codex",
+        phase: "installing",
+        progress: { completed: 512 * 1024, total: 1024 * 1024 },
+      },
+    });
+    const get = vi.fn().mockResolvedValueOnce({
+      data: {
+        runtime: "codex",
+        phase: "ready",
+      },
+    });
+    const client = {
+      api: { GET: get, POST: post },
+    } as unknown as TeamHubClient;
+    const onClose = vi.fn();
+    const queryClient = new QueryClient();
+    const readyWithUpdate: TeamHubLocalComputerPage["items"][number] = {
+      ...baseComputer,
+      runtimes: [
+        {
+          type: "codex",
+          status: "ready",
+          version: "0.171.0",
+          available_version: "0.180.0",
+          models: [],
+        },
+      ],
+    };
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider
+            runtime={{ client } as unknown as TeamHubRuntime}
+          >
+            <AppSetupDialog
+              app="codex"
+              computer={readyWithUpdate}
+              onClose={onClose}
+              tenantId="tenant-1"
+            />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(post).toHaveBeenCalledWith(
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup",
+      expect.objectContaining({
+        body: { runtime: "codex", action: "update" },
+      }),
+    );
+    expect(
+      screen.getByText(
+        "Updating to 0.180.0 automatically — no terminal needed.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("50%")).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Codex is ready")).toBeVisible();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_200);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries action=update when a ready-state update fails", async () => {
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: {
+          runtime: "codex",
+          phase: "failed",
+          error: {
+            code: "RUNTIME_UPDATE_FAILED",
+            message: "Update failed: network unreachable",
+            retryable: true,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          runtime: "codex",
+          phase: "installing",
+        },
+      });
+    const client = {
+      api: { GET: vi.fn(), POST: post },
+    } as unknown as TeamHubClient;
+    const queryClient = new QueryClient();
+    const readyWithUpdate: TeamHubLocalComputerPage["items"][number] = {
+      ...baseComputer,
+      runtimes: [
+        {
+          type: "codex",
+          status: "ready",
+          version: "0.171.0",
+          available_version: "0.180.0",
+          models: [],
+        },
+      ],
+    };
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider
+            runtime={{ client } as unknown as TeamHubRuntime}
+          >
+            <AppSetupDialog
+              app="codex"
+              computer={readyWithUpdate}
+              onClose={vi.fn()}
+              tenantId="tenant-1"
+            />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByText("Update failed: network unreachable"),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(post).toHaveBeenNthCalledWith(
+      2,
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup",
+      expect.objectContaining({
+        body: { runtime: "codex", action: "update" },
+      }),
+    );
   });
 });

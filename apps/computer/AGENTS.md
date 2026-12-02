@@ -376,10 +376,19 @@
   remain only as a fallback for standalone CLI Computers without a `localmodels`
   kit or during rolling upgrades with an older kit.
 - Harness-installed binaries for all runtimes (`claude`, `codex`, `pi`,
-  `antigravity`) live in the `ManagedPaths` discovery layer (checked **after**
-  user `PATH` and **before** `BundledPaths`). Compatible user-upgraded binaries
-  on `PATH` automatically win (picking up new model catalogs immediately), while
-  missing or incompatible `PATH` binaries fall back to Linger's pinned harness copy.
+  `antigravity`) live in the `ManagedPaths` discovery layer. Explicit
+  `ConfiguredPaths` always win; between compatible user `PATH`/app-bundle
+  candidates and `ManagedPaths`, discovery compares versions and picks the
+  higher semver (`PATH` wins ties), while `BundledPaths` remains last. So
+  user-upgraded newer `PATH` binaries automatically win (picking up new model
+  catalogs immediately), and one-click `update` actions (`Tool.UpdateHarness`,
+  which forces `action: "install"` on the locked version) immediately take
+  effect without touching the user's global `PATH`.
+- When the installed `localmodels` kit's `runtime-lock.json` ships a version
+  strictly newer than the active executable, discovery sets `available_version`
+  on `RuntimeDiagnostic` (gated on `runner.welcome`'s `runtime_available_version`
+  service feature so older Agent Services stay compatible) so Web Settings can
+  offer an optional ready-state update.
 
 ### New Agent Runtime Sync Checklist
 

@@ -1025,6 +1025,10 @@ function HarnessTile({
   const rawStatus = runtime?.status ?? "not_installed";
   const installed = supported && rawStatus !== "not_installed";
   const isReady = installed && rawStatus === "ready";
+  const availableVersion =
+    isReady && online && isManagedSetupRuntime(app)
+      ? runtime?.available_version
+      : undefined;
   const needsAction = installed && online && !isReady;
   const name = appNames[app];
   const description = t(appDescriptions[app]);
@@ -1042,16 +1046,34 @@ function HarnessTile({
       </Button>
     ) : null
   ) : !online ? null : isReady ? (
-    active ? (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2 py-0.5 text-[11px] font-medium text-app-success">
-        <StatusDot tone="success" />
-        {t(computersMessages.inUse)}
-      </span>
-    ) : (
-      <span className="text-[11px] font-medium text-app-success/85">
-        {t(onlineAppStates.ready)}
-      </span>
-    )
+    <div className="flex items-center gap-1.5">
+      {active ? (
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2 py-0.5 text-[11px] font-medium text-app-success">
+          <StatusDot tone="success" />
+          {t(computersMessages.inUse)}
+        </span>
+      ) : (
+        <span className="text-[11px] font-medium text-app-success/85">
+          {t(onlineAppStates.ready)}
+        </span>
+      )}
+      {availableVersion ? (
+        <Hint
+          align="end"
+          floating
+          focusable
+          placement="top"
+          text={t(computersMessages.updateAvailableHint, {
+            app: name,
+            version: availableVersion,
+          })}
+        >
+          <Button onClick={onSetUp} size="compact" tone="subtle">
+            {t(computersMessages.update)}
+          </Button>
+        </Hint>
+      ) : null}
+    </div>
   ) : rawStatus === "authentication_required" ? (
     <Button onClick={onSetUp} size="compact" tone="primary">
       {t(computersMessages.signIn)}

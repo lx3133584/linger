@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -107,9 +108,9 @@ func (d *Daemon) connectionHello(ctx context.Context, deviceIdentity transport.I
 	}
 	runtimes, runtimeDiagnostics, runtimeObservations, snapshotRev := d.runtimeInventoryWithRevision()
 	// runner.hello is sent before runner.welcome reveals service_features, so
-	// non-legacy reasoning efforts are filtered here and published right after
-	// welcome when the service advertises dynamic_reasoning_efforts.
-	helloDiagnostics, _ := filterLegacyReasoningEffortsJSON(runtimeDiagnostics)
+	// welcome-gated fields (non-legacy reasoning efforts, available_version)
+	// are stripped here and published right after welcome when supported.
+	helloDiagnostics, _ := filterGatewayDiagnosticsJSON(runtimeDiagnostics, false, false)
 	registrations := d.enabledRegistrationObservations(mergeRegistrationObservations(runtimeObservations, registrationObservations(knownRegistrations)))
 	helloRev = d.advanceDiagnosticsRevisionAbove(registrations, snapshotRev)
 	hello = transport.Hello{
@@ -442,6 +443,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.operationBackgroundWait.Store(slices.Contains(command.ServiceFeatures, serviceFeatureOperationBackgroundWait))
 	d.dynamicReasoningEfforts.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDynamicReasoningEfforts))
 	d.windowsGitBashFeature.Store(slices.Contains(command.ServiceFeatures, serviceFeatureWindowsGitBash))
+	d.runtimeAvailableVersion.Store(slices.Contains(command.ServiceFeatures, serviceFeatureRuntimeAvailableVersion))
 	d.antigravityHistory.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityHistory))
 	d.antigravityUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityUsageProvider))
 	d.piUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePiUsageProvider))
@@ -527,9 +529,7 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	if d.diagnosticsStream == nil || revision <= d.sentDiagnosticsRevision {
 		return nil
 	}
-	if !d.dynamicReasoningEfforts.Load() {
-		payload, _ = filterLegacyReasoningEffortsJSON(payload)
-	}
+	payload, _ = filterGatewayDiagnosticsJSON(payload, d.dynamicReasoningEfforts.Load(), d.runtimeAvailableVersion.Load())
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
@@ -639,6 +639,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.operationBackgroundWait.Store(false)
 		d.dynamicReasoningEfforts.Store(false)
 		d.windowsGitBashFeature.Store(false)
+		d.runtimeAvailableVersion.Store(false)
 		d.antigravityHistory.Store(false)
 		d.antigravityUsageProvider.Store(false)
 		d.piUsageProvider.Store(false)
@@ -828,15 +829,18 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 		return err
 	}
 	allowDynamicEfforts := d.dynamicReasoningEfforts.Load()
+	allowAvailableVersion := d.runtimeAvailableVersion.Load()
 	reportWindowsGitBash := d.WindowsGitBashReport()
 	// Lock order is strictly connectionMu -> inventoryMu; never invert.
 	d.inventoryMu.Lock()
 	latestRev := d.diagnosticsRevision
 	latestDiag := append(json.RawMessage(nil), d.runtimeDiagnostics...)
-	_, filtered := filterLegacyReasoningEffortsJSON(d.runtimeDiagnostics)
+	helloFiltered, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, false, false)
+	postWelcomeDiag, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, allowDynamicEfforts, allowAvailableVersion)
+	unlockedByWelcome := !bytes.Equal(helloFiltered, postWelcomeDiag)
 	needPublish := len(latestDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
-			(allowDynamicEfforts && filtered) ||
+			unlockedByWelcome ||
 			reportWindowsGitBash != nil)
 	if needPublish && latestRev <= d.sentDiagnosticsRevision {
 		d.diagnosticsRevision = nextRevisionAbove(saturatingIncrement(d.diagnosticsRevision), d.runtimeObservations)
@@ -844,9 +848,7 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	}
 	d.inventoryMu.Unlock()
 	if needPublish {
-		if !allowDynamicEfforts {
-			latestDiag, _ = filterLegacyReasoningEffortsJSON(latestDiag)
-		}
+		latestDiag = postWelcomeDiag
 		if err := stream.Send(ctx, protocol.Event{
 			Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 			RunnerID: d.computerID, Revision: latestRev, SentAt: time.Now().UTC(),
@@ -893,19 +895,29 @@ func filterLegacyAgentRunnerEfforts(records []assignment.Record) []assignment.Re
 	return result
 }
 
-func filterLegacyReasoningEffortsJSON(raw json.RawMessage) (json.RawMessage, bool) {
-	if len(raw) == 0 {
+func filterGatewayDiagnosticsJSON(raw json.RawMessage, allowDynamicEfforts, allowAvailableVersion bool) (json.RawMessage, bool) {
+	if len(raw) == 0 || (allowDynamicEfforts && allowAvailableVersion) {
 		return raw, false
 	}
 	var diagnostics []provider.RuntimeDiagnostic
 	if json.Unmarshal(raw, &diagnostics) != nil {
 		return raw, false
 	}
-	filtered, changed := provider.FilterLegacyReasoningEfforts(diagnostics)
+	changed := false
+	if !allowDynamicEfforts {
+		var effortChanged bool
+		diagnostics, effortChanged = provider.FilterLegacyReasoningEfforts(diagnostics)
+		changed = changed || effortChanged
+	}
+	if !allowAvailableVersion {
+		var versionChanged bool
+		diagnostics, versionChanged = provider.StripAvailableVersions(diagnostics)
+		changed = changed || versionChanged
+	}
 	if !changed {
 		return raw, false
 	}
-	encoded, err := json.Marshal(filtered)
+	encoded, err := json.Marshal(diagnostics)
 	if err != nil {
 		return raw, false
 	}

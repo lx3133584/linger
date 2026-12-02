@@ -578,6 +578,7 @@ export class RunnerConnections {
               "runtime_failure_detail",
               "operation_background_wait",
               "dynamic_reasoning_efforts",
+              "runtime_available_version",
               "antigravity_history",
               "antigravity_usage_provider",
               "pi_usage_provider",

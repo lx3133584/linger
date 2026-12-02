@@ -156,6 +156,9 @@ export const computersMessages = defineMessages("computers", {
   autoUpdating: "Updating {app} on {computer}…",
   autoInstallHint: "Installing automatically — no terminal needed.",
   autoUpdateHint: "Updating automatically — no terminal needed.",
+  autoUpdateVersionHint:
+    "Updating to {version} automatically — no terminal needed.",
+  updateAvailableHint: "Update {app} to {version}",
   preparingOAuth: "Preparing {app} sign-in link…",
   openSignInPage: "Open {app} sign-in page",
   oneClickOAuthHint:

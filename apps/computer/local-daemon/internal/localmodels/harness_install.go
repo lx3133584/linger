@@ -2,7 +2,10 @@ package localmodels
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
@@ -44,6 +48,38 @@ type HarnessError struct {
 
 func (e *HarnessError) Error() string { return e.Message }
 
+// PinnedRuntimeVersions reads the latest pinned Runtime versions shipped in the
+// installed localmodels kit's runtime-lock.json without spawning Python. It
+// returns nil when the kit is unavailable or unreadable.
+func (t Tool) PinnedRuntimeVersions() map[string]string {
+	if !t.installed() {
+		return nil
+	}
+	raw, err := readBounded(filepath.Join(t.ModuleDirectory, "localmodels", "runtime-lock.json"), 1024*1024)
+	if err != nil {
+		return nil
+	}
+	var lock struct {
+		Schema   string            `json:"schema"`
+		Versions map[string]string `json:"versions"`
+	}
+	if err := json.Unmarshal(raw, &lock); err != nil || lock.Schema != "localmodels.runtime-lock/v1" || len(lock.Versions) == 0 {
+		return nil
+	}
+	result := make(map[string]string, len(lock.Versions))
+	for kind, version := range lock.Versions {
+		trimmedKind := strings.TrimSpace(kind)
+		trimmedVersion := strings.TrimSpace(version)
+		if trimmedKind != "" && trimmedVersion != "" {
+			result[trimmedKind] = trimmedVersion
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
 // InstallHarness installs or upgrades runtimeKind into harnessRoot using the
 // pinned `localmodels harness plan` and `localmodels harness apply --jsonl`
 // workflow, streaming byte progress to onProgress when provided.
@@ -53,6 +89,32 @@ func (t Tool) InstallHarness(
 	harnessRoot string,
 	runtimeKind string,
 	nodeExecutable string,
+	onProgress func(HarnessProgress),
+) (string, error) {
+	return t.installHarness(ctx, environment, harnessRoot, runtimeKind, nodeExecutable, false, onProgress)
+}
+
+// UpdateHarness installs the latest pinned release of runtimeKind into
+// harnessRoot even when an older compatible executable already exists on PATH
+// or under harnessRoot.
+func (t Tool) UpdateHarness(
+	ctx context.Context,
+	environment map[string]string,
+	harnessRoot string,
+	runtimeKind string,
+	nodeExecutable string,
+	onProgress func(HarnessProgress),
+) (string, error) {
+	return t.installHarness(ctx, environment, harnessRoot, runtimeKind, nodeExecutable, true, onProgress)
+}
+
+func (t Tool) installHarness(
+	ctx context.Context,
+	environment map[string]string,
+	harnessRoot string,
+	runtimeKind string,
+	nodeExecutable string,
+	forceInstall bool,
 	onProgress func(HarnessProgress),
 ) (string, error) {
 	if !t.installed() {
@@ -152,10 +214,19 @@ func (t Tool) InstallHarness(
 		}
 	}
 
+	planID := planDoc.ID
+	if forceInstall {
+		if rewrittenID, rewritten, rewriteErr := forceHarnessPlanInstall(planBytes, planFile); rewriteErr != nil {
+			return "", fmt.Errorf("prepare harness update plan: %w", rewriteErr)
+		} else if rewritten {
+			planID = rewrittenID
+		}
+	}
+
 	applyOnce := func() (string, error) {
 		applyCtx, applyCancel := context.WithTimeout(ctx, harnessApplyTimeout)
 		defer applyCancel()
-		return t.runHarnessApply(applyCtx, environment, planFile, planDoc.ID, runtimeKind, onProgress)
+		return t.runHarnessApply(applyCtx, environment, planFile, planID, runtimeKind, onProgress)
 	}
 	exe, applyErr := applyOnce()
 	if applyErr != nil {
@@ -394,4 +465,98 @@ func nonEmptyOr(value, fallback string) string {
 		return trimmed
 	}
 	return fallback
+}
+
+// forceHarnessPlanInstall converts a `reuse` harness plan into an explicit
+// `install` plan for the locked release so `localmodels harness apply` installs
+// the newer pinned binary even when an older compatible binary exists on PATH
+// or under harnessRoot.
+func forceHarnessPlanInstall(planBytes []byte, planFile string) (string, bool, error) {
+	dec := json.NewDecoder(bytes.NewReader(planBytes))
+	dec.UseNumber()
+	var plan map[string]any
+	if err := dec.Decode(&plan); err != nil {
+		return "", false, err
+	}
+	action, _ := plan["action"].(string)
+	if action != "reuse" {
+		return "", false, nil
+	}
+	artifacts, _ := plan["artifacts"].([]any)
+	if len(artifacts) == 0 {
+		return "", false, nil
+	}
+	plan["action"] = "install"
+	plan["command"] = []any{}
+	delete(plan, "id")
+	planID, err := computeHarnessPlanID(plan)
+	if err != nil {
+		return "", false, err
+	}
+	plan["id"] = planID
+	encoded, err := encodePythonCompatibleJSON(plan)
+	if err != nil {
+		return "", false, err
+	}
+	if err := os.WriteFile(planFile, encoded, 0o600); err != nil {
+		return "", false, err
+	}
+	return planID, true, nil
+}
+
+// computeHarnessPlanID matches localmodels.runtime_cli.plan_id: SHA-256 of
+// json.dumps({k: v for k, v in plan.items() if k != "id"}, sort_keys=True, separators=(",", ":")).
+func computeHarnessPlanID(plan map[string]any) (string, error) {
+	withoutID := make(map[string]any, len(plan))
+	for key, value := range plan {
+		if key == "id" {
+			continue
+		}
+		withoutID[key] = value
+	}
+	canonical, err := encodePythonCompatibleJSON(withoutID)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func encodePythonCompatibleJSON(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return nil, err
+	}
+	raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	return escapeNonASCIIJSON(raw), nil
+}
+
+func escapeNonASCIIJSON(raw []byte) []byte {
+	needsEscape := false
+	for _, b := range raw {
+		if b >= 0x80 {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return raw
+	}
+	var out bytes.Buffer
+	out.Grow(len(raw) + 16)
+	for _, r := range string(raw) {
+		if r < 0x80 {
+			out.WriteByte(byte(r))
+			continue
+		}
+		if r <= 0xFFFF {
+			_, _ = fmt.Fprintf(&out, `\u%04x`, r)
+			continue
+		}
+		r1, r2 := utf16.EncodeRune(r)
+		_, _ = fmt.Fprintf(&out, `\u%04x\u%04x`, r1, r2)
+	}
+	return out.Bytes()
 }

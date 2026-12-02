@@ -189,7 +189,9 @@ take precedence.
   Computer 0.77.0 or later (`FIRST_RUNTIME_SETUP_COMPUTER_VERSION`), because an
   older Computer rejects unknown command kinds and closes the connection.
   `submit_code` OAuth codes stay inside the transient request and envelope and
-  are never logged, stored, or echoed back.
+  are never logged, stored, or echoed back. `runner.welcome` also advertises
+  `runtime_available_version` so Daemons can publish `available_version` on
+  `RuntimeDiagnostic` rows after welcome without breaking older Agent Services.
 - Runtime stop-hook bridging (`stop_hook` on `provider.prepare`,
   `operation.prepare`, and `operation.start`) goes only to Computer 0.57.0 or
   later (`FIRST_STOP_HOOK_COMPUTER_VERSION`), because an older Computer rejects
@@ -320,6 +322,11 @@ take precedence.
   seven-value set so older Agent Services accept it, and publishes the full
   model-advertised efforts in `runner.runtime_diagnostics` once welcome names
   `dynamic_reasoning_efforts`.
+- `runtime_available_version` in `runner.welcome`'s `service_features` is
+  advertised to every Computer (a Daemon ignores an unknown feature); a Daemon
+  that sees it includes optional `available_version` on `ready` runtime entries
+  in `runner.runtime_diagnostics` when the locked harness release is newer than
+  the active binary, and omits it when talking to an older Agent Service.
 - `antigravity_usage_provider` and `pi_usage_provider` in `runner.welcome`'s
   `service_features` are advertised to every Computer (a Daemon ignores an
   unknown feature); a Daemon that sees them reports `provider: "antigravity"`

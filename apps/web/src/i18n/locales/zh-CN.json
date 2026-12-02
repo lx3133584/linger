@@ -1160,6 +1160,8 @@
     "autoUpdating": "正在 {computer} 上自动更新 {app}…",
     "autoInstallHint": "正在后台自动安装，无需打开命令行。",
     "autoUpdateHint": "正在后台自动更新，无需打开命令行。",
+    "autoUpdateVersionHint": "正在后台自动更新到 {version}，无需打开命令行。",
+    "updateAvailableHint": "更新 {app} 到 {version}",
     "preparingOAuth": "正在获取 {app} 网页授权链接…",
     "openSignInPage": "一键前往 {app} 网页授权",
     "oneClickOAuthHint": "点击下方按钮跳转到 {app} 网页登录并绑定订阅，完成后将自动就绪。",

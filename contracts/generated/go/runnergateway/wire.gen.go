@@ -263,6 +263,7 @@ type RuntimeDiagnostic struct {
 	Protocol          string                  `json:"protocol"`
 	CheckedAt         string                  `json:"checked_at"`
 	Version           string                  `json:"version,omitempty"`
+	AvailableVersion  string                  `json:"available_version,omitempty"`
 	Models            []RuntimeModel          `json:"models"`
 	ModelCatalogError string                  `json:"model_catalog_error,omitempty"`
 	Preferred         *bool                   `json:"preferred,omitempty"`

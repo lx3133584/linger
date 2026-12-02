@@ -110,6 +110,42 @@ func versionAtLeast(observed, minimum string) bool {
 	return err == nil && !have.less(want)
 }
 
+// CompareVersions compares the first recognizable X.Y.Z version in left and
+// right, treating a pre-release suffix (e.g. -alpha.1) as preceding the same
+// release number. ok is false when either input carries no recognizable version.
+func CompareVersions(left, right string) (int, bool) {
+	leftToken, leftNum, err := versionToken(left)
+	if err != nil {
+		return 0, false
+	}
+	rightToken, rightNum, err := versionToken(right)
+	if err != nil {
+		return 0, false
+	}
+	if leftNum.less(rightNum) {
+		return -1, true
+	}
+	if rightNum.less(leftNum) {
+		return 1, true
+	}
+	leftPre := strings.HasPrefix(left[strings.Index(left, leftToken)+len(leftToken):], "-")
+	rightPre := strings.HasPrefix(right[strings.Index(right, rightToken)+len(rightToken):], "-")
+	if leftPre && !rightPre {
+		return -1, true
+	}
+	if !leftPre && rightPre {
+		return 1, true
+	}
+	return 0, true
+}
+
+// VersionNewer reports whether candidate carries a strictly higher recognizable
+// version than current.
+func VersionNewer(candidate, current string) bool {
+	cmp, ok := CompareVersions(candidate, current)
+	return ok && cmp > 0
+}
+
 // RequireVersion enforces MinimumVersions. A parse failure is returned as
 // is and is never reported as too old.
 func RequireVersion(kind, observed string) error {

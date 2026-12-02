@@ -1159,7 +1159,7 @@ func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure
 		}
 	})
 
-	t.Run("valid PATH candidate still takes precedence over managed and bundled", func(t *testing.T) {
+	t.Run("valid PATH candidate takes precedence over older or equal managed and bundled", func(t *testing.T) {
 		root := t.TempDir()
 		home := filepath.Join(root, "home")
 		if err := os.MkdirAll(home, 0o700); err != nil {
@@ -1167,7 +1167,7 @@ func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure
 		}
 		userDir := filepath.Join(root, "user-bin")
 		userPi := filepath.Join(userDir, "pi")
-		writeFakePiScript(t, userPi, "1.3.0")
+		writeFakePiScript(t, userPi, "1.6.0")
 		managedPi := filepath.Join(root, "managed", "pi")
 		writeFakePiScript(t, managedPi, "1.6.0")
 		bundledPi := filepath.Join(root, "bundled", "pi")
@@ -1188,7 +1188,7 @@ func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure
 			t.Fatal(err)
 		}
 		got := result.Diagnostics[0]
-		if got.Status != "ready" || got.Version != "1.3.0" || got.ExecutablePath != canonicalUser {
+		if got.Status != "ready" || got.Version != "1.6.0" || got.ExecutablePath != canonicalUser {
 			t.Fatalf("pi diagnostic = %+v, want user PATH candidate %s", got, canonicalUser)
 		}
 	})
@@ -1254,6 +1254,116 @@ func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure
 		got := result.Diagnostics[0]
 		if got.Status != "incompatible" || got.Error == nil || got.Error.Code != "RUNTIME_INCOMPATIBLE" || got.ExecutablePath != canonicalMise {
 			t.Fatalf("pi diagnostic = %+v, want highest-priority incompatible %s", got, canonicalMise)
+		}
+	})
+}
+
+func TestDiscoverPrefersHigherVersionBetweenPathAndManagedAndReportsAvailableVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fake")
+	}
+
+	t.Run("newer managed candidate wins over older compatible PATH candidate", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pathDir := filepath.Join(root, "bin")
+		writeFakePiScript(t, filepath.Join(pathDir, "pi"), "1.5.0")
+		managedPi := filepath.Join(root, "managed", "pi")
+		writeFakePiScript(t, managedPi, "1.8.0")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:       []string{"pi"},
+			ManagedPaths:   map[string]string{"pi": managedPi},
+			PinnedVersions: map[string]string{"pi": "1.8.0"},
+			Environment:    map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:        5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalManaged, err := filepath.EvalSymlinks(managedPi)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.Status != "ready" || got.Version != "1.8.0" || got.ExecutablePath != canonicalManaged {
+			t.Fatalf("pi diagnostic = %+v, want newer managed %s", got, canonicalManaged)
+		}
+		if got.AvailableVersion != "" {
+			t.Fatalf("AvailableVersion = %q, want empty when already at pinned version", got.AvailableVersion)
+		}
+	})
+
+	t.Run("newer user PATH candidate beats older managed candidate and suppresses available_version", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pathDir := filepath.Join(root, "bin")
+		pathPi := filepath.Join(pathDir, "pi")
+		writeFakePiScript(t, pathPi, "1.9.0")
+		managedPi := filepath.Join(root, "managed", "pi")
+		writeFakePiScript(t, managedPi, "1.8.0")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:       []string{"pi"},
+			ManagedPaths:   map[string]string{"pi": managedPi},
+			PinnedVersions: map[string]string{"pi": "1.8.0"},
+			Environment:    map[string]string{"PATH": pathDir, "HOME": home},
+			Timeout:        5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalPath, err := filepath.EvalSymlinks(pathPi)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.Status != "ready" || got.Version != "1.9.0" || got.ExecutablePath != canonicalPath {
+			t.Fatalf("pi diagnostic = %+v, want newer PATH %s", got, canonicalPath)
+		}
+		if got.AvailableVersion != "" {
+			t.Fatalf("AvailableVersion = %q, want empty when PATH exceeds pinned version", got.AvailableVersion)
+		}
+	})
+
+	t.Run("older ready runtime surfaces pinned AvailableVersion while ConfiguredPaths stays exclusive", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		configuredPi := filepath.Join(root, "configured", "pi")
+		writeFakePiScript(t, configuredPi, "1.5.0")
+		managedPi := filepath.Join(root, "managed", "pi")
+		writeFakePiScript(t, managedPi, "1.8.0")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:        []string{"pi"},
+			ConfiguredPaths: map[string]string{"pi": configuredPi},
+			ManagedPaths:    map[string]string{"pi": managedPi},
+			PinnedVersions:  map[string]string{"pi": "1.8.0"},
+			Environment:     map[string]string{"PATH": "", "HOME": home},
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalConfigured, err := filepath.EvalSymlinks(configuredPi)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.Status != "ready" || got.Version != "1.5.0" || got.ExecutablePath != canonicalConfigured {
+			t.Fatalf("pi diagnostic = %+v, want explicit ConfiguredPaths %s", got, canonicalConfigured)
+		}
+		if got.AvailableVersion != "1.8.0" {
+			t.Fatalf("AvailableVersion = %q, want 1.8.0", got.AvailableVersion)
 		}
 	})
 }

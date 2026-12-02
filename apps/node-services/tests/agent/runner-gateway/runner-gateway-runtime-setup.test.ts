@@ -122,6 +122,35 @@ describe("Runner Gateway runtime setup", () => {
       auth_url: "https://auth.openai.com/codex/device",
       user_code: "ABCD-EFGH",
     });
+
+    const updatePromise = gateway.runtimeSetup({
+      tenantId: "tenant-1",
+      ownerActorId: "actor-1",
+      computerId: "computer-local",
+      runtime: "codex",
+      action: "update",
+    });
+    const updateFrame = await command();
+    expect(updateFrame.action).toBe("update");
+    await connection.receive({
+      type: "executed",
+      kind: "runtime_setup",
+      protocol_version: "2",
+      command_id: updateFrame.command_id,
+      runner_id: updateFrame.runner_id,
+      tenant_id: updateFrame.tenant_id,
+      owner_actor_id: updateFrame.owner_actor_id,
+      connection_epoch: updateFrame.connection_epoch,
+      expires_at: updateFrame.expires_at,
+      runtime: "codex",
+      action: "update",
+      outcome: "succeeded",
+      status: { runtime: "codex", phase: "installing" },
+    });
+    await expect(updatePromise).resolves.toEqual({
+      runtime: "codex",
+      phase: "installing",
+    });
   });
 
   it("maps failed outcomes to LocalRuntimeSetupError and forwards submit_code", async () => {

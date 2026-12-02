@@ -150,3 +150,83 @@ sys.exit(2)
 		t.Fatalf("expected UnsupportedRuntime HarnessError, got %v", err)
 	}
 }
+
+func TestToolPinnedRuntimeVersionsAndUpdateHarnessRewritesReusePlan(t *testing.T) {
+	python := testPythonExecutable(t)
+	root := t.TempDir()
+	harnessRoot := filepath.Join(root, "user-\u6d4b\u8bd5", "harness")
+	moduleDir := writeFakeHarnessModule(t, `import hashlib, json, pathlib, sys
+args = sys.argv[1:]
+sub = args[1] if len(args) > 1 else ""
+def plan_id(plan):
+    body = {k: v for k, v in plan.items() if k != "id"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+if sub == "plan":
+    out_path = pathlib.Path(args[args.index("--out") + 1])
+    root_dir = args[args.index("--root") + 1]
+    plan = {
+        "schema": "localmodels.harness-plan/v1",
+        "runtime": "codex",
+        "root": root_dir,
+        "platform": "darwin-arm64",
+        "version": "0.180.0",
+        "artifacts": [{"url": "https://example.invalid/codex.tgz?a=1&b=2", "maxBytes": 268435456, "executable": "codex"}],
+        "lockDigest": "b" * 64,
+        "action": "reuse",
+        "command": ["/usr/local/bin/codex"],
+        "existingVersion": "0.171.0",
+        "bootstrap": [],
+        "nodeArtifact": None,
+        "launcherArtifact": None,
+    }
+    plan["id"] = plan_id(plan)
+    out_path.write_text(json.dumps(plan), encoding="utf-8")
+    print(json.dumps({"plan": plan}))
+    sys.exit(0)
+if sub == "apply":
+    plan_path = pathlib.Path(args[2])
+    approve = args[args.index("--approve") + 1]
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    if plan["action"] != "install" or plan["command"] != []:
+        sys.stderr.write(f"expected rewritten install plan, got action={plan['action']} command={plan['command']}\n")
+        sys.exit(1)
+    expected_id = plan_id(plan)
+    if approve != expected_id or plan["id"] != expected_id:
+        sys.stderr.write(f"approval mismatch: approve={approve} expected={expected_id}\n")
+        sys.exit(1)
+    print(json.dumps({"kind": "progress", "unit": "bytes", "completed": 256, "total": 512}), flush=True)
+    print(json.dumps({
+        "schema": "localmodels.harness-status/v1",
+        "runtimes": [{"runtime": plan["runtime"], "installed": True, "executable": "/managed/codex/0.180.0/codex"}],
+    }), flush=True)
+    sys.exit(0)
+sys.exit(1)
+`)
+	lockPath := filepath.Join(moduleDir, "localmodels", "runtime-lock.json")
+	if err := os.WriteFile(lockPath, []byte(`{"schema":"localmodels.runtime-lock/v1","versions":{"codex":"0.180.0","claude":"2.1.330","antigravity":"1.5.20"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool := Tool{
+		Python:          python,
+		ModuleDirectory: moduleDir,
+		StateDirectory:  filepath.Join(root, "localmodels", "state"),
+	}
+	versions := tool.PinnedRuntimeVersions()
+	if versions["codex"] != "0.180.0" || versions["claude"] != "2.1.330" || versions["antigravity"] != "1.5.20" {
+		t.Fatalf("PinnedRuntimeVersions = %#v", versions)
+	}
+
+	var sawProgress bool
+	exe, err := tool.UpdateHarness(context.Background(), nil, harnessRoot, "codex", "", func(progress HarnessProgress) {
+		if progress.Completed == 256 && progress.Total == 512 {
+			sawProgress = true
+		}
+	})
+	if err != nil {
+		t.Fatalf("UpdateHarness failed: %v", err)
+	}
+	if exe != "/managed/codex/0.180.0/codex" || !sawProgress {
+		t.Fatalf("exe=%q sawProgress=%v", exe, sawProgress)
+	}
+}

@@ -299,10 +299,15 @@ func run(args []string) (resultErr error) {
 	}
 	currentDiscoveryOptions := func() provider.DiscoveryOptions {
 		configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(computer.RuntimePaths, localModelsStateDir, toolInstallation)
+		var pinnedVersions map[string]string
+		if localModelsTool != nil {
+			pinnedVersions = localModelsTool.PinnedRuntimeVersions()
+		}
 		return provider.DiscoveryOptions{
 			ConfiguredPaths:  configuredPaths,
 			ManagedPaths:     managedPaths,
 			BundledPaths:     bundledPaths,
+			PinnedVersions:   pinnedVersions,
 			Runtimes:         computer.EnabledRuntimes,
 			PreferredRuntime: computer.PreferredRuntime,
 			RuntimeHomeRoot:  filepath.Join(computer.StateDirectory, "runtime-homes"),

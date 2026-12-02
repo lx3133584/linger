@@ -25,6 +25,7 @@ type RuntimeDiagnostic struct {
 	Protocol          string         `json:"protocol"`
 	CheckedAt         time.Time      `json:"checked_at"`
 	Version           string         `json:"version,omitempty"`
+	AvailableVersion  string         `json:"available_version,omitempty"`
 	Models            []RuntimeModel `json:"models"`
 	ModelCatalogError string         `json:"model_catalog_error,omitempty"`
 	// Preferred marks the Runtime the person chose at installation.
@@ -97,6 +98,10 @@ type DiscoveryOptions struct {
 	// SkipModelCatalog skips model catalog listing after protocol and
 	// authentication verification (used by stateless setup/auth probes).
 	SkipModelCatalog bool
+	// PinnedVersions maps Runtime kind to the latest pinned release carried by
+	// the installed localmodels kit so discovery can report AvailableVersion
+	// when strictly newer than the active executable's Version.
+	PinnedVersions map[string]string
 }
 
 type runtimeDefinition struct {
@@ -233,9 +238,10 @@ func discoverResolved(ctx context.Context, options DiscoveryOptions) DiscoveryRe
 }
 
 type executableCandidate struct {
-	entry     string
-	canonical string
-	source    string
+	entry         string
+	canonical     string
+	source        string
+	probedVersion string
 }
 
 func diagnose(ctx context.Context, kind, executable, protocol string, options DiscoveryOptions, budget time.Duration) RuntimeDiagnostic {
@@ -263,6 +269,7 @@ func diagnose(ctx context.Context, kind, executable, protocol string, options Di
 	// lower-priority fallbacks spend only what earlier candidates left.
 	walk, cancel := context.WithTimeout(ctx, candidateWalkStages*budget)
 	defer cancel()
+	candidates = prioritizeNewerManagedCandidate(walk, kind, candidates, options, budget)
 	var firstFailure *RuntimeDiagnostic
 	for index, candidate := range candidates {
 		attempt, definitive := diagnoseCandidate(walk, kind, protocol, candidate, options, budget)
@@ -304,6 +311,89 @@ func diagnose(ctx context.Context, kind, executable, protocol string, options Di
 	return *firstFailure
 }
 
+// prioritizeNewerManagedCandidate compares a harness-managed candidate against
+// host PATH and app-bundle candidates when both exist, promoting the managed
+// binary ahead of an older compatible host binary so one-click pinned updates
+// take effect without modifying the user's global PATH, while newer
+// user-upgraded PATH binaries still win automatically. Explicit configured
+// overrides always remain first.
+func prioritizeNewerManagedCandidate(ctx context.Context, kind string, candidates []executableCandidate, options DiscoveryOptions, budget time.Duration) []executableCandidate {
+	managedIdx := slices.IndexFunc(candidates, func(c executableCandidate) bool {
+		return c.source == "managed"
+	})
+	if managedIdx <= 0 {
+		return candidates
+	}
+	firstHost := -1
+	for i := 0; i < managedIdx; i++ {
+		if candidates[i].source == "path" || candidates[i].source == "app_bundle" {
+			firstHost = i
+			break
+		}
+	}
+	if firstHost < 0 {
+		return candidates
+	}
+	versionEnv := options.Environment
+	if kind == "claude" {
+		versionEnv = native.ClaudeEnvironment(options.Environment)
+	}
+	probeOne := func(candidate *executableCandidate) (string, bool) {
+		if candidate.probedVersion != "" {
+			return candidate.probedVersion, true
+		}
+		ver, err := discoverRuntimeVersion(ctx, native.NewInvocation(candidate.canonical, nil).WithEnvironment(versionEnv), budget)
+		if err != nil {
+			return "", false
+		}
+		candidate.probedVersion = ver
+		return ver, true
+	}
+	ordered := slices.Clone(candidates)
+	managedVer, ok := probeOne(&ordered[managedIdx])
+	if !ok || native.RequireVersion(kind, managedVer) != nil {
+		return ordered
+	}
+	for i := firstHost; i < managedIdx; i++ {
+		if ordered[i].source != "path" && ordered[i].source != "app_bundle" {
+			continue
+		}
+		hostVer, hostOK := probeOne(&ordered[i])
+		if !hostOK || native.RequireVersion(kind, hostVer) != nil {
+			continue
+		}
+		if native.VersionNewer(managedVer, hostVer) {
+			managed := ordered[managedIdx]
+			copy(ordered[i+1:managedIdx+1], ordered[i:managedIdx])
+			ordered[i] = managed
+		}
+		return ordered
+	}
+	return ordered
+}
+
+// StripAvailableVersions returns a copy of observations with AvailableVersion
+// cleared, along with whether any entry changed. Used before runner.welcome
+// reveals service_features and when talking to an Agent Service that has not
+// advertised runtime_available_version.
+func StripAvailableVersions(observations []RuntimeDiagnostic) ([]RuntimeDiagnostic, bool) {
+	changed := false
+	for _, observation := range observations {
+		if observation.AvailableVersion != "" {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return observations, false
+	}
+	filtered := slices.Clone(observations)
+	for i := range filtered {
+		filtered[i].AvailableVersion = ""
+	}
+	return filtered, true
+}
+
 // candidateWalkStages is one candidate's worst case in stage budgets: two
 // version attempts, the protocol phase, and the catalog phase.
 const candidateWalkStages = 4
@@ -324,20 +414,30 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 	observation.executable, _ = os.Stat(candidate.canonical)
 	reject := func(status, code, message string) RuntimeDiagnostic {
 		observation.Status = status
+		if status == "error" {
+			observation.AvailableVersion = ""
+		}
 		observation.Error = &DiagnosticError{Code: code, Message: message}
 		return observation
 	}
-	versionEnv := options.Environment
-	if kind == "claude" {
-		versionEnv = native.ClaudeEnvironment(options.Environment)
-	}
-	command := native.NewInvocation(candidate.canonical, nil).WithEnvironment(versionEnv)
-	version, err := discoverRuntimeVersion(ctx, command, budget)
-	if err != nil {
-		interrupted := ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
-		return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "Runtime version probe failed"), !interrupted
+	version := candidate.probedVersion
+	if version == "" {
+		versionEnv := options.Environment
+		if kind == "claude" {
+			versionEnv = native.ClaudeEnvironment(options.Environment)
+		}
+		command := native.NewInvocation(candidate.canonical, nil).WithEnvironment(versionEnv)
+		var err error
+		version, err = discoverRuntimeVersion(ctx, command, budget)
+		if err != nil {
+			interrupted := ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+			return reject("error", "RUNTIME_DIAGNOSTIC_FAILED", "Runtime version probe failed"), !interrupted
+		}
 	}
 	observation.Version = version
+	if pinned := strings.TrimSpace(options.PinnedVersions[kind]); pinned != "" && native.VersionNewer(pinned, version) {
+		observation.AvailableVersion = pinned
+	}
 	if err := native.RequireVersion(kind, version); err != nil {
 		var old *native.VersionTooOldError
 		if errors.As(err, &old) {

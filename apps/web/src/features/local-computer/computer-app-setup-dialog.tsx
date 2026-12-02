@@ -100,20 +100,28 @@ export function AppSetupDialog({
     null,
   );
   const [managedUnsupported, setManagedUnsupported] = useState(false);
+  const runtime = computer.runtimes.find((item) => item.type === app);
   const status = appStatus(computer, app);
-  const outdated = status === "incompatible";
-  // An incompatible app updates through Step 1 before advancing to sign-in or ready.
+  const readyUpdateAvailable =
+    status === "ready" && Boolean(runtime?.available_version);
+  const [updatingReady, setUpdatingReady] = useState(readyUpdateAvailable);
+  const outdated = status === "incompatible" || updatingReady;
+  // An incompatible app or optional ready update runs Step 1 before advancing.
   const installed =
     (status !== "not_installed" && !outdated) ||
     managedStatus?.phase === "installed" ||
     managedStatus?.phase === "awaiting_oauth" ||
     managedStatus?.phase === "completing" ||
     managedStatus?.phase === "ready";
-  const ready = status === "ready" || managedStatus?.phase === "ready";
+  const ready = updatingReady
+    ? managedStatus?.phase === "ready"
+    : status === "ready" || managedStatus?.phase === "ready";
   const online = computer.status === "online";
   const name = appNames[app];
   // Only an app that becomes ready while the dialog is open closes it.
-  const [readyWhenShown, setReadyWhenShown] = useState(status === "ready");
+  const [readyWhenShown, setReadyWhenShown] = useState(
+    status === "ready" && !readyUpdateAvailable,
+  );
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -265,8 +273,18 @@ export function AppSetupDialog({
                   )}
                   key={option}
                   onClick={() => {
+                    const nextRuntime = computer.runtimes.find(
+                      (item) => item.type === option,
+                    );
+                    const nextReadyUpdate =
+                      appStatus(computer, option) === "ready" &&
+                      Boolean(nextRuntime?.available_version);
                     setApp(option);
-                    setReadyWhenShown(appStatus(computer, option) === "ready");
+                    setUpdatingReady(nextReadyUpdate);
+                    setReadyWhenShown(
+                      appStatus(computer, option) === "ready" &&
+                        !nextReadyUpdate,
+                    );
                     setWaiting(false);
                     setManagedStatus(null);
                     setManagedUnsupported(false);
@@ -364,9 +382,10 @@ export function AppSetupDialog({
         {useManagedSetup && tenantId ? (
           <ManagedSetupSection
             app={app}
+            availableVersion={runtime?.available_version}
             computer={computer}
             initiallyInstalled={status !== "not_installed" && !outdated}
-            initiallyReady={status === "ready"}
+            initiallyReady={status === "ready" && !updatingReady}
             key={`${computer.computer_id}-${app}`}
             localModelsHref={localModelsHref}
             onClose={onClose}
@@ -404,6 +423,7 @@ export function AppSetupDialog({
 
 function ManagedSetupSection({
   app,
+  availableVersion,
   computer,
   initiallyInstalled,
   initiallyReady,
@@ -415,6 +435,7 @@ function ManagedSetupSection({
   tenantId,
 }: {
   app: ManagedSetupRuntime;
+  availableVersion?: string;
   computer: LocalComputer;
   initiallyInstalled: boolean;
   initiallyReady: boolean;
@@ -440,8 +461,8 @@ function ManagedSetupSection({
   const authCodeInputId = useId();
   const startedRef = useRef(false);
   const autoLoginTriggeredRef = useRef(false);
-  const lastActionRef = useRef<"install" | "login">(
-    initiallyInstalled ? "login" : "install",
+  const lastActionRef = useRef<"install" | "update" | "login">(
+    outdated ? "update" : initiallyInstalled ? "login" : "install",
   );
 
   const applyStatus = useCallback(
@@ -478,11 +499,11 @@ function ManagedSetupSection({
 
   const runAction = useCallback(
     async (
-      action: "install" | "login",
+      action: "install" | "update" | "login",
       options?: RuntimeSetupActionOptions,
     ) => {
       lastActionRef.current = action;
-      if (action === "install") {
+      if (action === "install" || action === "update") {
         autoLoginTriggeredRef.current = false;
       } else {
         autoLoginTriggeredRef.current = true;
@@ -514,9 +535,13 @@ function ManagedSetupSection({
     startedRef.current = true;
     // Pi is configured via Settings › Models (local models or BYOK) once installed.
     if (initiallyInstalled && isPi) return;
-    const action = initiallyInstalled ? "login" : "install";
+    const action = outdated
+      ? "update"
+      : initiallyInstalled
+        ? "login"
+        : "install";
     void runAction(action);
-  }, [initiallyInstalled, initiallyReady, isPi, runAction]);
+  }, [initiallyInstalled, initiallyReady, isPi, outdated, runAction]);
 
   const phase = setup?.phase;
 
@@ -753,11 +778,15 @@ function ManagedSetupSection({
           <span>
             {phase === "installed" || initiallyInstalled
               ? t(computersMessages.preparingOAuth, { app: name })
-              : t(
-                  outdated
-                    ? computersMessages.autoUpdateHint
-                    : computersMessages.autoInstallHint,
-                )}
+              : outdated && availableVersion
+                ? t(computersMessages.autoUpdateVersionHint, {
+                    version: availableVersion,
+                  })
+                : t(
+                    outdated
+                      ? computersMessages.autoUpdateHint
+                      : computersMessages.autoInstallHint,
+                  )}
           </span>
         </div>
         {progress ? (

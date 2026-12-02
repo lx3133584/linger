@@ -650,7 +650,13 @@ export interface LocalRuntimeSetupCommand {
   readonly ownerActorId: string;
   readonly computerId: string;
   readonly runtime: ManagedSetupRuntime;
-  readonly action: "status" | "install" | "login" | "submit_code" | "cancel";
+  readonly action:
+    | "status"
+    | "install"
+    | "update"
+    | "login"
+    | "submit_code"
+    | "cancel";
   readonly method?: "browser" | "device";
   readonly code?: string;
   readonly signal?: AbortSignal;

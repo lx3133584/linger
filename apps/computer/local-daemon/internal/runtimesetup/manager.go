@@ -94,6 +94,7 @@ type Options struct {
 type runtimeJob struct {
 	status          wire.RuntimeSetupStatus
 	method          string
+	isUpdate        bool
 	browserCaptured bool
 	cancel          context.CancelFunc
 	stop            func()
@@ -160,7 +161,9 @@ func (m *Manager) Act(ctx context.Context, req ActRequest) (wire.RuntimeSetupSta
 	case "status":
 		return m.status(req.Runtime), nil
 	case "install":
-		return m.install(req.Runtime)
+		return m.install(req.Runtime, false)
+	case "update":
+		return m.install(req.Runtime, true)
 	case "login":
 		return m.login(ctx, req.Runtime, strings.TrimSpace(req.Method))
 	case "submit_code":
@@ -201,7 +204,7 @@ func (m *Manager) status(runtimeKind string) wire.RuntimeSetupStatus {
 			toStop = job.stop
 			delete(m.jobs, runtimeKind)
 		}
-		if job == nil || job.status.Phase != "installing" {
+		if job == nil || (job.status.Phase != "installing" && !(job.status.Phase == "failed" && job.isUpdate)) {
 			m.mu.Unlock()
 			if toCancel != nil {
 				toCancel()
@@ -275,15 +278,17 @@ func (m *Manager) submitCode(runtimeKind, code string) (wire.RuntimeSetupStatus,
 	return snapshot, nil
 }
 
-func (m *Manager) install(runtimeKind string) (wire.RuntimeSetupStatus, error) {
+func (m *Manager) install(runtimeKind string, forceUpdate bool) (wire.RuntimeSetupStatus, error) {
 	discovered := m.currentDiscoveredStatus(runtimeKind)
-	if discovered == "ready" {
-		return wire.RuntimeSetupStatus{Runtime: runtimeKind, Phase: "ready"}, nil
+	if !forceUpdate {
+		if discovered == "ready" {
+			return wire.RuntimeSetupStatus{Runtime: runtimeKind, Phase: "ready"}, nil
+		}
+		if discovered == "authentication_required" {
+			return wire.RuntimeSetupStatus{Runtime: runtimeKind, Phase: "installed"}, nil
+		}
 	}
-	if discovered == "authentication_required" {
-		return wire.RuntimeSetupStatus{Runtime: runtimeKind, Phase: "installed"}, nil
-	}
-	wasIncompatible := discovered == "incompatible"
+	isUpdate := forceUpdate || discovered == "incompatible"
 
 	var prevCancel context.CancelFunc
 	var prevStop func()
@@ -301,9 +306,10 @@ func (m *Manager) install(runtimeKind string) (wire.RuntimeSetupStatus, error) {
 	gen := m.gen
 	installCtx, cancel := context.WithTimeout(context.Background(), installTimeout)
 	job := &runtimeJob{
-		status: wire.RuntimeSetupStatus{Runtime: runtimeKind, Phase: "installing"},
-		cancel: cancel,
-		gen:    gen,
+		status:   wire.RuntimeSetupStatus{Runtime: runtimeKind, Phase: "installing"},
+		isUpdate: isUpdate,
+		cancel:   cancel,
+		gen:      gen,
 	}
 	m.jobs[runtimeKind] = job
 	initial := cloneStatus(job.status)
@@ -319,7 +325,7 @@ func (m *Manager) install(runtimeKind string) (wire.RuntimeSetupStatus, error) {
 
 	env := m.environment()
 	var updateExecutable string
-	if wasIncompatible && runtimeKind == "antigravity" {
+	if isUpdate && runtimeKind == "antigravity" {
 		if resolved, resolveErr := m.resolveExecutable(runtimeKind, env); resolveErr == nil {
 			updateExecutable = resolved
 		}
@@ -346,16 +352,16 @@ func (m *Manager) install(runtimeKind string) (wire.RuntimeSetupStatus, error) {
 			m.updateJob(runtimeKind, gen, next)
 		}
 
-		err := m.runInstall(installCtx, runtimeKind, wasIncompatible, updateExecutable, env, reportProgress)
+		err := m.runInstall(installCtx, runtimeKind, isUpdate, updateExecutable, env, reportProgress)
 		if err != nil {
 			if installCtx.Err() == context.Canceled {
 				return
 			}
-			slog.Warn("runtime_setup.install_failed", "runtime", runtimeKind, "update", wasIncompatible, "error", redact.Text(err.Error()))
+			slog.Warn("runtime_setup.install_failed", "runtime", runtimeKind, "update", isUpdate, "error", redact.Text(err.Error()))
 			code := "RUNTIME_INSTALL_FAILED"
 			prefix := "Installation failed: "
 			retryable := true
-			if wasIncompatible {
+			if isUpdate {
 				code = "RUNTIME_UPDATE_FAILED"
 				prefix = "Update failed: "
 			}
@@ -427,23 +433,29 @@ func (m *Manager) install(runtimeKind string) (wire.RuntimeSetupStatus, error) {
 func (m *Manager) runInstall(
 	ctx context.Context,
 	runtimeKind string,
-	wasIncompatible bool,
+	isUpdate bool,
 	updateExecutable string,
 	env map[string]string,
 	onProgress func(completed, total int64),
 ) error {
 	if m.opts.InstallRunner != nil {
-		if wasIncompatible && runtimeKind == "antigravity" && updateExecutable != "" && m.opts.UpdateRunner != nil {
+		if isUpdate && runtimeKind == "antigravity" && updateExecutable != "" && m.opts.UpdateRunner != nil {
 			return m.opts.UpdateRunner(ctx, runtimeKind, updateExecutable, env)
 		}
 		return m.opts.InstallRunner(ctx, runtimeKind, env, onProgress)
 	}
 	if m.opts.Tool != nil && m.opts.Tool.Installed() {
-		_, err := m.opts.Tool.InstallHarness(ctx, env, m.opts.HarnessRoot, runtimeKind, m.opts.NodeExecutable, func(progress localmodels.HarnessProgress) {
+		progressFn := func(progress localmodels.HarnessProgress) {
 			if onProgress != nil {
 				onProgress(progress.Completed, progress.Total)
 			}
-		})
+		}
+		var err error
+		if isUpdate {
+			_, err = m.opts.Tool.UpdateHarness(ctx, env, m.opts.HarnessRoot, runtimeKind, m.opts.NodeExecutable, progressFn)
+		} else {
+			_, err = m.opts.Tool.InstallHarness(ctx, env, m.opts.HarnessRoot, runtimeKind, m.opts.NodeExecutable, progressFn)
+		}
 		if err == nil {
 			return nil
 		}
@@ -452,11 +464,11 @@ func (m *Manager) runInstall(
 			// Older localmodels kits during rolling upgrades may not include newly
 			// added runtimes such as Antigravity yet; fall back to the official installer.
 			slog.Warn("runtime_setup.harness_unsupported_fallback", "runtime", runtimeKind, "error", harnessErr.Message)
-			return m.runFallbackInstall(ctx, runtimeKind, wasIncompatible, updateExecutable, env)
+			return m.runFallbackInstall(ctx, runtimeKind, isUpdate, updateExecutable, env)
 		}
 		return err
 	}
-	return m.runFallbackInstall(ctx, runtimeKind, wasIncompatible, updateExecutable, env)
+	return m.runFallbackInstall(ctx, runtimeKind, isUpdate, updateExecutable, env)
 }
 
 func (m *Manager) runFallbackInstall(
