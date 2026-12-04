@@ -28,6 +28,9 @@ import { Button } from "@/components/ui/button";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import type {
+  TeamHubAcpHarnessConfigureRequest,
+  TeamHubAcpHarnessConfigureView,
+  TeamHubLocalComputerAcpHarness,
   TeamHubLocalComputerPage,
   TeamHubLocalRuntimeType,
   TeamHubTenantAgent,
@@ -38,6 +41,7 @@ import type { Message } from "@/i18n/messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { AcpHarnessSetupDialog } from "./acp-harness-setup-dialog";
 import {
   agentStatusSummary,
   availabilityOf,
@@ -91,9 +95,11 @@ export function ComputerDetail({
   cliInstallAvailable = true,
   computer: latestComputer,
   localModelsHref,
+  onConfigureAcpHarness,
   onConnect,
   onOpenAgent,
   onRemove,
+  viewerIsOwner = true,
 }: {
   /** Active runtime from the Computer's current model source when known. */
   activeRuntime?: TeamHubLocalRuntimeType;
@@ -108,9 +114,16 @@ export function ComputerDetail({
   computer: LocalComputer;
   /** Where this Computer's Local models page is; the page owns the route. */
   localModelsHref?: string;
+  /** Saves owner-scoped ACP harness configuration and probes its catalog on this Computer. */
+  onConfigureAcpHarness?: (
+    harnessId: string,
+    body: TeamHubAcpHarnessConfigureRequest,
+  ) => Promise<TeamHubAcpHarnessConfigureView>;
   onConnect?: () => void;
   onOpenAgent: (actorId: string) => void;
   onRemove?: () => void;
+  /** Whether the current viewer owns this Computer and may edit its local ACP harness keys. */
+  viewerIsOwner?: boolean;
 }) {
   const t = useT();
   const [reportedComputer, setReportedComputer] = useState(latestComputer);
@@ -126,6 +139,8 @@ export function ComputerDetail({
     reportedComputer.computer_id === latestComputer.computer_id
       ? {
           ...latestComputer,
+          acp_harnesses:
+            latestComputer.acp_harnesses ?? reportedComputer.acp_harnesses,
           daemon_version: reportedComputer.daemon_version,
           platform: latestComputer.platform ?? reportedComputer.platform,
           recommended_version:
@@ -145,6 +160,7 @@ export function ComputerDetail({
     preferredRuntime,
   );
   const [setup, setSetup] = useState<AppSetup | null>(null);
+  const [acpHarnessId, setAcpHarnessId] = useState<string | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const desktopComputer = useDesktopComputer();
   const isThisComputer =
@@ -228,6 +244,18 @@ export function ComputerDetail({
           online={online}
         />
       </HorizontalRailSection>
+
+      {computer.acp_harnesses && computer.acp_harnesses.length > 0 ? (
+        <AcpHarnessesSection
+          canConfigure={Boolean(
+            online && viewerIsOwner && onConfigureAcpHarness,
+          )}
+          harnesses={computer.acp_harnesses}
+          onSelect={(harness) => setAcpHarnessId(harness.id)}
+          online={online}
+          viewerIsOwner={viewerIsOwner}
+        />
+      ) : null}
 
       {localModelsHref ? (
         <Section title={t(computersMessages.systemSection)}>
@@ -321,6 +349,14 @@ export function ComputerDetail({
           computer={computer}
           key={`${setup.app}-${setup.choosable}`}
           onClose={() => setSetup(null)}
+        />
+      ) : null}
+      {acpHarnessId && onConfigureAcpHarness ? (
+        <SelectedAcpHarnessDialog
+          computer={computer}
+          harnessId={acpHarnessId}
+          onClose={() => setAcpHarnessId(null)}
+          onConfigureAcpHarness={onConfigureAcpHarness}
         />
       ) : null}
       {cliInstallAvailable && updateOpen ? (
@@ -1396,4 +1432,116 @@ export function platformLabel(platform?: ComputerPlatform) {
   return platform
     ? { darwin: "macOS", linux: "Linux", win32: "Windows" }[platform]
     : null;
+}
+
+function SelectedAcpHarnessDialog({
+  computer,
+  harnessId,
+  onClose,
+  onConfigureAcpHarness,
+}: {
+  computer: LocalComputer;
+  harnessId: string;
+  onClose: () => void;
+  onConfigureAcpHarness: (
+    harnessId: string,
+    body: TeamHubAcpHarnessConfigureRequest,
+  ) => Promise<TeamHubAcpHarnessConfigureView>;
+}) {
+  const harness = computer.acp_harnesses?.find((item) => item.id === harnessId);
+  if (!harness) return null;
+  return (
+    <AcpHarnessSetupDialog
+      computer={computer}
+      harness={harness}
+      key={harness.id}
+      onClose={onClose}
+      onSave={(body) => onConfigureAcpHarness(harness.id, body)}
+    />
+  );
+}
+
+function AcpHarnessesSection({
+  canConfigure,
+  harnesses,
+  onSelect,
+  online,
+  viewerIsOwner,
+}: {
+  canConfigure: boolean;
+  harnesses: readonly TeamHubLocalComputerAcpHarness[];
+  onSelect: (harness: TeamHubLocalComputerAcpHarness) => void;
+  online: boolean;
+  viewerIsOwner: boolean;
+}) {
+  const t = useT();
+  return (
+    <Section title={t(computersMessages.acpHarnesses)}>
+      <div className="divide-y divide-border/60 overflow-hidden rounded-2xl bg-card shadow-outline">
+        {harnesses.map((harness) => {
+          const isReady =
+            harness.enabled && harness.installed && harness.status === "ready";
+          const needsKey =
+            harness.enabled &&
+            harness.installed &&
+            harness.status === "authentication_required";
+          const subtitle = !harness.enabled
+            ? t(computersMessages.acpDisabled)
+            : !harness.installed
+              ? t(computersMessages.notInstalled)
+              : isReady
+                ? harness.models.length > 0
+                  ? t(computersMessages.acpReadyModels, {
+                      count: harness.models.length,
+                    })
+                  : t(computersMessages.ready)
+                : needsKey
+                  ? t(computersMessages.acpApiKeyRequired)
+                  : harness.message || t(computersMessages.couldNotCheck);
+          const action = canConfigure ? (
+            <Button
+              onClick={() => onSelect(harness)}
+              size="compact"
+              tone={needsKey ? "primary" : "subtle"}
+            >
+              {t(
+                !harness.installed
+                  ? computersMessages.add
+                  : needsKey
+                    ? computersMessages.acpSetApiKey
+                    : computersMessages.acpConfigure,
+              )}
+            </Button>
+          ) : online && !viewerIsOwner ? (
+            <span className="text-xs text-muted-foreground">
+              {t(computersMessages.acpOwnerOnly)}
+            </span>
+          ) : null;
+
+          return (
+            <ComputerRow
+              action={action}
+              hint={harness.description}
+              key={harness.id}
+              mark={
+                <RowMark tone="card">
+                  <AppBrandIcon
+                    active={online && isReady}
+                    app="acp"
+                    size={16}
+                  />
+                </RowMark>
+              }
+              subtitle={subtitle}
+              title={
+                harness.source === "local"
+                  ? `${harness.name} · ${t(computersMessages.acpSourceLocal)}`
+                  : harness.name
+              }
+            />
+          );
+        })}
+      </div>
+    </Section>
+  );
 }

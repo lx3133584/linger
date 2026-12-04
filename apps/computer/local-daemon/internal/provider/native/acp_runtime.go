@@ -1177,6 +1177,28 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 			break
 		}
 		if !sentWakePrompt {
+			if t.hookEP == nil && t.spec.StopHook != nil && !t.compaction && t.runCtx.Err() == nil {
+				t.mu.Lock()
+				stopActive := t.stopHookBlocked
+				t.mu.Unlock()
+				decision := t.spec.StopHook(t.runCtx, StopHookRequest{
+					Runtime:        t.providerID(),
+					StopHookActive: stopActive,
+				})
+				if decision.Action == "block" {
+					if reason := strings.TrimSpace(decision.Reason); reason != "" {
+						t.mu.Lock()
+						t.stopHookBlocked = true
+						t.textID = ""
+						t.mu.Unlock()
+						activeGen++
+						if err := t.launchPrompt(sessionID, reason, activeGen, results); err != nil {
+							return promptErrOutcome(err)
+						}
+						continue
+					}
+				}
+			}
 			break
 		}
 	}
@@ -1515,7 +1537,7 @@ func (t *acpTurn) update(params json.RawMessage, observed time.Time) {
 		t.mu.Unlock()
 		t.emit(Event{
 			Kind: EventToolCall, ObservedAt: observed, ToolName: toolName, InvocationID: callID,
-			Input: parsedInput, ActivityKind: acpActivity(update.Kind), ActivityTitle: update.Title,
+			Input: parsedInput, ActivityKind: acpActivity(update.Kind, parsedInput), ActivityTitle: update.Title,
 		})
 		t.toolResult(update, observed)
 	case "tool_call_update":
@@ -1671,7 +1693,7 @@ func acpToolName(update acpUpdate) string {
 	return "tool"
 }
 
-func acpActivity(kind string) string {
+func acpActivity(kind string, input map[string]any) string {
 	switch kind {
 	case "read":
 		return ActivityRead
@@ -1683,6 +1705,10 @@ func acpActivity(kind string) string {
 		return ActivityCommand
 	case "fetch":
 		return ActivityBrowse
+	case "other", "":
+		if cmd, _ := input["command"].(string); strings.TrimSpace(cmd) != "" {
+			return ActivityCommand
+		}
 	}
 	return ActivityTool
 }

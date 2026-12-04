@@ -17,7 +17,13 @@ setting from existing Computer configuration on first load. Existing
 
 - `internal/daemon`: daemon lifecycle and local reconciliation loop.
 - `internal/process`: process ownership, cancellation, and cleanup.
-- `internal/provider`: Codex/Claude/Pi/Antigravity execution adapters.
+- `internal/provider`: Codex/Claude/Pi/Antigravity/ACP execution adapters, sharing
+  the unified ACP 1.0 runner (`internal/provider/native/acp_*.go`) across
+  Antigravity and external ACP 1.0 CLIs.
+- `internal/acpharness`: curated (`dsh --profile acp`) and owner-only local
+  (`~/.linger/harnesses/*.{yaml,yml,json}`, `0600`) ACP 1.0 harness registry,
+  double environment-variable lock, `0600` secret persistence in
+  `<StateDirectory>/acp-harnesses.json`, and live ACP model catalog probing.
 - `internal/workspace`: local workspace and Runtime-home preparation.
 - `internal/protocol`: the Daemon's routed command/event model. The wire shapes
   come from the generated `contracts/generated/go/runnergateway` module

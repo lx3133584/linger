@@ -41,10 +41,12 @@ import {
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
+  LOCAL_RUNTIME_TRAITS,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
   type LocalRuntimeModelDefinition,
+  type LocalRuntimeType,
 } from "./local-computer-management.js";
 import { computerTargetRelease } from "./computer-release.js";
 import { runtimeRegistrationId } from "./local-computer-registry.js";
@@ -596,6 +598,7 @@ export class RunnerConnections {
               "local_models_kit_update",
               "local_models_kit_current_engines",
               "local_models_engine_upgrade",
+              "acp_harnesses",
             ],
           }
         : {}),
@@ -864,6 +867,10 @@ export class RunnerConnections {
         .receiveDownloadSourceOutcome(connection, envelope);
       return;
     }
+    if (envelope.type === "executed" && envelope.kind === "acp_harness") {
+      this.owners.capabilities().receiveAcpHarnessOutcome(connection, envelope);
+      return;
+    }
     if (envelope.type === "executed" && envelope.kind === "computer_tool") {
       this.owners.computerTools().receive(connection, envelope);
       return;
@@ -1020,10 +1027,11 @@ export class RunnerConnections {
   /** Whether the Computer can compact a parked session of this Runtime now. */
   supportsSessionCompaction(
     runnerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     const connection = this.#connections.get(runnerId);
     return (
+      LOCAL_RUNTIME_TRAITS[runtimeType].supportsIdleCompaction &&
       isServingConnection(connection) &&
       (runtimeType === "codex" ||
         runtimeType === "claude" ||
@@ -1107,10 +1115,11 @@ export class RunnerConnections {
   /** Whether the Computer can run a model invocation on this Runtime now. */
   supportsModelInvoke(
     runnerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     const connection = this.#connections.get(runnerId);
     return (
+      LOCAL_RUNTIME_TRAITS[runtimeType].supportsModelInvoke &&
       isServingConnection(connection) &&
       (runtimeType !== "pi" ||
         isComputerVersionAtLeast(

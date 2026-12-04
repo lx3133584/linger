@@ -19,10 +19,16 @@ import type { ModelCallLog } from "./model-call-log.js";
 import { redactSensitiveText } from "./sensitive-text.js";
 import { modelCallPolicies, type ModelCallKind } from "./model-tasks.js";
 import {
+  LOCAL_RUNTIME_TRAITS,
+  type LocalRuntimeType,
+} from "./agent/runner-gateway/local-computer-management.js";
+import {
   hasNonZeroUsageCounts,
   normalizeModelInvokeUsageToRunUsage,
   reportStandaloneUsageTotals,
 } from "./usage-totals.js";
+
+export type { LocalRuntimeType };
 
 type AnotherMePlacement = components["schemas"]["AnotherMePlacement"];
 
@@ -40,8 +46,6 @@ export const modelCallEfforts: readonly ModelCallEffort[] = [
   "medium",
   "high",
 ];
-
-export type LocalRuntimeType = "codex" | "claude" | "pi" | "antigravity";
 
 export interface ModelOwner {
   readonly tenantId: string;
@@ -390,7 +394,7 @@ export interface BackgroundCallOutcome {
 /** One Runtime invocation's token usage passed to usage accounting. */
 export interface ModelCallUsageReport {
   readonly kind: string;
-  readonly runtimeType: LocalRuntimeType;
+  readonly runtimeType: ModelInvoke["runtime_type"];
   readonly model?: string;
   readonly outcome: ModelInvoked["outcome"];
   readonly usage: NonNullable<ModelInvoked["usage"]>;
@@ -850,8 +854,10 @@ async function resolvePlacement(
 
 /** Pi stays on Pi, even when it is unavailable. Codex and Claude retain
  * their same-Computer fallback. Antigravity prefers Antigravity when the
- * Computer supports it, falling back to Claude and then Codex when ready (for
- * example on older Computers). Invocations follow the placed Agent's
+ * Computer supports it, falling back to Claude and then Codex when ready.
+ * Runtimes without native `model_invoke` support (such as external ACP
+ * harnesses) fall back on the same Computer in order: Built-in Pi (BYOK /
+ * Local model) -> Claude -> Codex. Invocations follow the placed Agent's
  * configured model on its own Runtime, falling back to the target Runtime's
  * catalog default on cross-Runtime fallback or when unconfigured. */
 function resolveTarget(
@@ -864,7 +870,17 @@ function resolveTarget(
   readonly wireModel?: string;
 } {
   let runtimeType: ModelInvoke["runtime_type"];
-  if (placement.runtimeType === "antigravity") {
+  if (!LOCAL_RUNTIME_TRAITS[placement.runtimeType].supportsModelInvoke) {
+    if (gateway.supportsModelInvoke(placement.computerId, "pi")) {
+      runtimeType = "pi";
+    } else if (gateway.supportsModelInvoke(placement.computerId, "claude")) {
+      runtimeType = "claude";
+    } else if (gateway.supportsModelInvoke(placement.computerId, "codex")) {
+      runtimeType = "codex";
+    } else {
+      runtimeType = "pi";
+    }
+  } else if (placement.runtimeType === "antigravity") {
     if (gateway.supportsModelInvoke(placement.computerId, "antigravity")) {
       runtimeType = "antigravity";
     } else if (gateway.supportsModelInvoke(placement.computerId, "claude")) {
@@ -875,7 +891,7 @@ function resolveTarget(
       runtimeType = "antigravity";
     }
   } else {
-    const preferred = placement.runtimeType;
+    const preferred = placement.runtimeType as "codex" | "claude" | "pi";
     const fallback = preferred === "claude" ? "codex" : "claude";
     runtimeType =
       preferred !== "pi" &&
@@ -1765,6 +1781,7 @@ function isPlacementItem(item: unknown): item is AnotherMePlacement {
     (item.local_runtime_type === "codex" ||
       item.local_runtime_type === "claude" ||
       item.local_runtime_type === "pi" ||
-      item.local_runtime_type === "antigravity")
+      item.local_runtime_type === "antigravity" ||
+      item.local_runtime_type === "acp")
   );
 }

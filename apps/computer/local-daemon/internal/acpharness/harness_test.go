@@ -1,0 +1,290 @@
+package acpharness
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"testing"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+func TestForbiddenEnvKeysBlockSystemAndLoaderVariables(t *testing.T) {
+	forbidden := []string{
+		"PATH",
+		"NODE_OPTIONS",
+		"NODE_PATH",
+		"LD_PRELOAD",
+		"LD_LIBRARY_PATH",
+		"DYLD_INSERT_LIBRARIES",
+		"PYTHONPATH",
+		"HOME",
+		"SHELL",
+		"LINGER_CLI_NODE_PATH",
+		"TEAMHUB_CONFIG",
+		"RUNNER_GATEWAY_TOKEN",
+		"SERVICE_TOKEN",
+		"NPM_CONFIG_PREFIX",
+		"lowercase_key",
+		"1INVALID",
+	}
+	for _, key := range forbidden {
+		if !IsForbiddenEnvKey(key) {
+			t.Fatalf("expected %q to be forbidden", key)
+		}
+	}
+	allowed := []string{"DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "CUSTOM_HARNESS_TOKEN"}
+	for _, key := range allowed {
+		if IsForbiddenEnvKey(key) {
+			t.Fatalf("expected %q to be allowed", key)
+		}
+	}
+}
+
+func TestLoadLocalManifestsEnforcesPrivatePermissionsAndReservedIDs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode check applies on Unix")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeManifest := func(name, content string, mode os.FileMode) {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeManifest("valid.yaml", `id: goose-acp
+name: Goose ACP
+command: goose
+args:
+  - acp
+default_enabled: true
+allowed_env:
+  - key: GOOSE_API_KEY
+    label: Goose API key
+    secret: true
+`, 0o600)
+
+	// World-readable manifest must be rejected by privatefs.ReadFile.
+	writeManifest("public.yaml", `id: world-readable
+name: Public Harness
+command: goose
+`, 0o644)
+
+	// Reserved and built-in IDs must be rejected.
+	writeManifest("reserved.yaml", `id: codex
+name: Fake Codex
+command: codex
+`, 0o600)
+	writeManifest("builtin-collision.yaml", `id: dsh
+name: Fake DSH
+command: dsh
+`, 0o600)
+
+	// Forbidden env keys and relative traversal commands must be rejected.
+	writeManifest("forbidden-env.yaml", `id: bad-env
+name: Bad Env
+command: goose
+allowed_env:
+  - key: NODE_OPTIONS
+    label: Inject
+    secret: false
+`, 0o600)
+	writeManifest("traversal.yaml", `id: bad-cmd
+name: Traversal
+command: ../bin/evil
+`, 0o600)
+
+	specs := LoadLocalManifests(dir)
+	if len(specs) != 1 || specs[0].ID != "goose-acp" || specs[0].Source != "local" {
+		t.Fatalf("LoadLocalManifests = %+v, want single goose-acp local spec", specs)
+	}
+}
+
+func TestManagerConfigurePersistsPrivateStoreProbesAndIsolatesHarnessEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake ACP server uses POSIX sh")
+	}
+	stateDir := t.TempDir()
+	harnessesDir := t.TempDir()
+	binDir := t.TempDir()
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(harnessesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeCLI := filepath.Join(binDir, "alpha-acp")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "alpha-acp 1.2.3"
+  exit 0
+fi
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"list":{}}}}}\n'
+      ;;
+    *'"session/new"'*)
+      if [ -z "$ALPHA_API_KEY" ] || [ "$ALPHA_API_KEY" = "bad-key" ]; then
+        printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}\n'
+      else
+        printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-1","configOptions":[{"id":"model","currentValue":"alpha-fast","options":[{"value":"alpha-fast","name":"Alpha Fast"},{"value":"alpha-pro","name":"Alpha Pro"}]},{"id":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}\n'
+      fi
+      exit 0
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeCLI, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeLocal := func(file, body string) {
+		p := filepath.Join(harnessesDir, file)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLocal("alpha.yaml", `id: alpha
+name: Alpha Harness
+command: alpha-acp
+args: ["--acp"]
+default_enabled: true
+allowed_env:
+  - key: ALPHA_API_KEY
+    label: Alpha API key
+    secret: true
+    required: true
+  - key: ALPHA_BASE_URL
+    label: Alpha Base URL
+    secret: false
+`)
+	writeLocal("beta.yaml", `id: beta
+name: Beta Harness
+command: alpha-acp
+args: ["--acp"]
+default_enabled: true
+allowed_env:
+  - key: BETA_SECRET
+    label: Beta Secret
+    secret: true
+`)
+
+	baseEnv := map[string]string{
+		"PATH": binDir + string(os.PathListSeparator) + "/usr/bin:/bin",
+		"HOME": stateDir,
+	}
+	changed := 0
+	mgr := NewManager(Options{
+		StateDirectory:     stateDir,
+		HarnessesDirectory: harnessesDir,
+		TempBase:           stateDir,
+		Environment:        func() map[string]string { return baseEnv },
+		OnChanged:          func(context.Context) { changed++ },
+	})
+
+	// Unallowed key must be refused before touching disk.
+	_, err := mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID:  "alpha",
+		EnvEntries: []wire.AcpHarnessEnvEntry{{Key: "UNDECLARED_KEY", Value: "secret"}},
+	})
+	var harnessErr *HarnessError
+	if !errors.As(err, &harnessErr) || harnessErr.Code != CodeInvalidConfig {
+		t.Fatalf("expected CodeInvalidConfig for undeclared key, got %v", err)
+	}
+
+	// Non-HTTP URL on *_URL key must be refused.
+	_, err = mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID:  "alpha",
+		EnvEntries: []wire.AcpHarnessEnvEntry{{Key: "ALPHA_BASE_URL", Value: "file:///etc/passwd"}},
+	})
+	if !errors.As(err, &harnessErr) || harnessErr.Code != CodeInvalidConfig {
+		t.Fatalf("expected CodeInvalidConfig for non-HTTP URL, got %v", err)
+	}
+
+	// Bad credentials rejected by live probe must return CodeAuthFailed without saving.
+	_, err = mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID:  "alpha",
+		EnvEntries: []wire.AcpHarnessEnvEntry{{Key: "ALPHA_API_KEY", Value: "bad-key"}},
+	})
+	if !errors.As(err, &harnessErr) || harnessErr.Code != CodeAuthFailed {
+		t.Fatalf("expected CodeAuthFailed for rejected key, got %v", err)
+	}
+
+	// Valid credentials succeed, persist 0600 store, and return redacted keys + namespaced models.
+	enabled := true
+	diag, err := mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID: "alpha",
+		Enabled:   &enabled,
+		EnvEntries: []wire.AcpHarnessEnvEntry{
+			{Key: "ALPHA_API_KEY", Value: "sk-live-alpha"},
+			{Key: "ALPHA_BASE_URL", Value: "https://api.example.com/"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Configure valid key failed: %v", err)
+	}
+	if diag.Status != "ready" || diag.Version != "alpha-acp 1.2.3" || len(diag.Models) != 2 {
+		t.Fatalf("unexpected diagnostic: %+v", diag)
+	}
+	if diag.Models[0].ID != "alpha/alpha-fast" || !slices.Equal(diag.Models[0].AllowedReasoningEffort, []string{"low", "medium", "high"}) {
+		t.Fatalf("unexpected model catalog: %+v", diag.Models)
+	}
+	if !slices.Equal(diag.ConfiguredEnvKeys, []string{"ALPHA_API_KEY", "ALPHA_BASE_URL"}) {
+		t.Fatalf("unexpected configured_env_keys: %v", diag.ConfiguredEnvKeys)
+	}
+	if changed != 1 {
+		t.Fatalf("OnChanged count = %d, want 1", changed)
+	}
+
+	info, err := os.Stat(filepath.Join(stateDir, storeFileName))
+	if err != nil {
+		t.Fatalf("stat store file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("store file mode = %o, want 0600", info.Mode().Perm())
+	}
+
+	// Configure beta with its own secret and verify strict per-harness env isolation.
+	if _, err := mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID:  "beta",
+		Enabled:    &enabled,
+		EnvEntries: []wire.AcpHarnessEnvEntry{{Key: "BETA_SECRET", Value: "beta-only-secret"}},
+	}); err != nil && (!errors.As(err, &harnessErr) || harnessErr.Code != CodeAuthFailed) {
+		t.Fatalf("unexpected error configuring beta: %v", err)
+	}
+
+	agg := mgr.Discover(t.Context(), baseEnv)
+	if agg.Type != "acp" || agg.Status != "ready" || len(agg.Models) != 2 {
+		t.Fatalf("Discover aggregate = %+v", agg)
+	}
+
+	execSpec, ok := mgr.ResolveModelExecution("alpha/alpha-pro", baseEnv)
+	if !ok {
+		t.Fatal("ResolveModelExecution(alpha/alpha-pro) returned false")
+	}
+	if execSpec.HarnessID != "alpha" || execSpec.RawModel != "alpha-pro" || !slices.Equal(execSpec.LaunchArgs, []string{"--acp"}) {
+		t.Fatalf("unexpected Execution: %+v", execSpec)
+	}
+	if execSpec.Environment["ALPHA_API_KEY"] != "sk-live-alpha" || execSpec.Environment["ALPHA_BASE_URL"] != "https://api.example.com" {
+		t.Fatalf("alpha env missing expected values: %+v", execSpec.Environment)
+	}
+	if _, leaked := execSpec.Environment["BETA_SECRET"]; leaked {
+		t.Fatal("BETA_SECRET leaked into alpha execution environment")
+	}
+}

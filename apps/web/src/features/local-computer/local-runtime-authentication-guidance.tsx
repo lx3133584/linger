@@ -43,6 +43,11 @@ export function LocalRuntimeAuthenticationGuidance({
           {t(computerSetupMessages.antigravitySignIn)}
         </p>
       )}
+      {runtimeType === "acp" && (
+        <p className="mt-1 text-muted-foreground">
+          {t(computerSetupMessages.acpSignIn)}
+        </p>
+      )}
     </>
   );
 }

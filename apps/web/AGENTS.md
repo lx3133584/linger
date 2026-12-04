@@ -195,7 +195,9 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   fresh `POST .../local-models` memory snapshot for the owner, while
   `LOCAL_COMPUTER_OFFLINE` disables BYOK edits immediately. A Computer's detail
   on the Computers page links here, reads `model-source` for its active runtime
-  pill, and reads no local model library state itself.
+  pill, renders reported external ACP 1.0 CLI harnesses (`computer.acp_harnesses`)
+  with owner-only masked secret configuration (`acp-harness-setup-dialog.tsx`),
+  and reads no local model library state itself.
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`) and the
   shared `VoiceLocalModelsSection` mounted in Settings › Voice, the orthogonal
   `Voice` tab of Settings › Models, and the `Speech-to-text` subsection under

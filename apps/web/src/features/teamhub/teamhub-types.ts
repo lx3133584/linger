@@ -22,6 +22,16 @@ export type TeamHubPocketNotePage = components["schemas"]["PocketNotePage"];
 export type TeamHubLocalRuntimeType = components["schemas"]["LocalRuntimeType"];
 export type TeamHubLocalComputerPage =
   components["schemas"]["LocalComputerPage"];
+export type TeamHubLocalComputerAcpHarness =
+  components["schemas"]["LocalComputerAcpHarness"];
+export type TeamHubAcpHarnessEnvKeySpec =
+  components["schemas"]["AcpHarnessEnvKeySpec"];
+export type TeamHubAcpHarnessConfigureRequest =
+  components["schemas"]["AcpHarnessConfigureRequest"];
+export type TeamHubAcpHarnessConfigureView =
+  components["schemas"]["AcpHarnessConfigureView"];
+export type TeamHubAcpHarnessErrorCode =
+  components["schemas"]["AcpHarnessErrorCode"];
 export type TeamHubLocalComputerAppGrant =
   components["schemas"]["LocalComputerAppGrant"];
 export type TeamHubLocalComputerAppGrantList =
