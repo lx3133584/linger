@@ -184,10 +184,30 @@ func TestLiveDeepSeekHarnessACP10EndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	// 1. Without DEEPSEEK_API_KEY, live dsh --profile acp reports authentication_required.
+	// 0. Before importing a plugin, Discover reports no installed ACP harnesses.
+	emptyAgg := manager.Discover(ctx, baseEnv)
+	if emptyAgg.Status != "not_installed" || len(emptyAgg.Harnesses) != 0 {
+		t.Fatalf("expected empty ACP harness inventory before import, got %+v", emptyAgg)
+	}
+
+	// 1. Import curated dsh plugin bundle into harnessesDir; without DEEPSEEK_API_KEY it reports authentication_required.
+	dshPluginDir := filepath.Join(homeDir, ".linger", "harnesses", "dsh")
+	if err := os.MkdirAll(dshPluginDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dshPluginDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dshManifestPath := filepath.Join(dshPluginDir, "manifest.json")
+	if err := os.WriteFile(dshManifestPath, []byte(`{"id":"dsh","name":"DeepSeek Harness","plugin_version":"0.2.2","command":"dsh","args":["--profile","acp"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dshManifestPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	initialAgg := manager.Discover(ctx, baseEnv)
-	if initialAgg.Status != "authentication_required" {
-		t.Fatalf("expected keyless dsh aggregate status authentication_required, got %+v", initialAgg)
+	if initialAgg.Status != "authentication_required" || len(initialAgg.Harnesses) != 1 || initialAgg.Harnesses[0].IconSvg == "" {
+		t.Fatalf("expected keyless dsh aggregate status authentication_required with icon, got %+v", initialAgg)
 	}
 
 	// 2. Owner configures DEEPSEEK_API_KEY + DEEPSEEK_BASE_URL; state persists 0600 and probe discovers models.

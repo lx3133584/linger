@@ -786,6 +786,10 @@ export const createLocalComputerRouteHandlers = (options: {
         computerId: options.pathId(context, "computerId"),
         harnessId,
         ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        ...(body.allowUnverified !== undefined
+          ? { allowUnverified: body.allowUnverified }
+          : {}),
+        ...(body.uninstall ? { uninstall: true } : {}),
         ...(body.envEntries ? { envEntries: body.envEntries } : {}),
         ...(body.clearEnvKeys ? { clearEnvKeys: body.clearEnvKeys } : {}),
         signal: context.req.raw.signal,
@@ -802,10 +806,16 @@ const projectAcpHarnessDiagnostic = (
 ) => ({
   id: harness.id,
   name: harness.name,
+  ...(harness.plugin_version ? { plugin_version: harness.plugin_version } : {}),
+  ...(harness.icon_svg ? { icon_svg: harness.icon_svg } : {}),
   ...(harness.description ? { description: harness.description } : {}),
   source: harness.source,
   enabled: harness.enabled,
   installed: harness.installed,
+  ...(harness.uninstalled ? { uninstalled: true } : {}),
+  ...(harness.allow_unverified !== undefined
+    ? { allow_unverified: harness.allow_unverified }
+    : {}),
   status: harness.status,
   ...(harness.version ? { version: harness.version } : {}),
   ...(harness.error?.code ? { error_code: harness.error.code } : {}),
@@ -851,15 +861,27 @@ const parseAcpHarnessConfigureBody = (
   value: unknown,
 ): {
   readonly enabled?: boolean;
+  readonly allowUnverified?: boolean;
+  readonly uninstall?: boolean;
   readonly envEntries?: readonly AcpHarnessEnvEntry[];
   readonly clearEnvKeys?: readonly string[];
 } => {
   if (
     !isRecord(value) ||
     Object.keys(value).some(
-      (key) => !["enabled", "env", "clear_env_keys"].includes(key),
+      (key) =>
+        ![
+          "enabled",
+          "allow_unverified",
+          "uninstall",
+          "env",
+          "clear_env_keys",
+        ].includes(key),
     ) ||
-    (value.enabled !== undefined && typeof value.enabled !== "boolean")
+    (value.enabled !== undefined && typeof value.enabled !== "boolean") ||
+    (value.allow_unverified !== undefined &&
+      typeof value.allow_unverified !== "boolean") ||
+    (value.uninstall !== undefined && typeof value.uninstall !== "boolean")
   ) {
     throw new LocalComputerHttpError(
       400,
@@ -912,6 +934,10 @@ const parseAcpHarnessConfigureBody = (
   }
   return {
     ...(value.enabled !== undefined ? { enabled: value.enabled } : {}),
+    ...(value.allow_unverified !== undefined
+      ? { allowUnverified: value.allow_unverified }
+      : {}),
+    ...(value.uninstall ? { uninstall: true } : {}),
     ...(envEntries ? { envEntries } : {}),
     ...(clearEnvKeys ? { clearEnvKeys } : {}),
   };

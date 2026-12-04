@@ -11,8 +11,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/url"
@@ -39,11 +41,19 @@ const (
 	storeSchema           = "linger.acp-harnesses/v1"
 	storeFileName         = "acp-harnesses.json"
 	maxManifestBytes      = 64 * 1024
+	maxIconSVGBytes       = 16 * 1024
 	maxStoreBytes         = 256 * 1024
 	maxEnvValueBytes      = 4096
 	defaultProbeTimeout   = 15 * time.Second
 	defaultVersionTimeout = 3 * time.Second
+
+	// LocalPolicyHarnessID is the synthetic target used to toggle AllowUnverified
+	// without addressing a single installed plugin.
+	LocalPolicyHarnessID = "local-policy"
 )
+
+// DeepSeekIconSVG is the sanitized brand icon for the curated DeepSeek Harness.
+const DeepSeekIconSVG = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>DeepSeek</title><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"/></svg>`
 
 // Structured refusal codes returned by Manager.Configure.
 const (
@@ -57,11 +67,33 @@ var (
 	harnessIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	envKeyPattern    = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	reservedIDs      = map[string]bool{
-		"codex":       true,
-		"claude":      true,
-		"pi":          true,
-		"antigravity": true,
-		"acp":         true,
+		"codex":              true,
+		"claude":             true,
+		"pi":                 true,
+		"antigravity":        true,
+		"acp":                true,
+		LocalPolicyHarnessID: true,
+	}
+	allowedSVGTags = map[string]bool{
+		"svg":            true,
+		"title":          true,
+		"desc":           true,
+		"path":           true,
+		"g":              true,
+		"circle":         true,
+		"rect":           true,
+		"line":           true,
+		"polyline":       true,
+		"polygon":        true,
+		"ellipse":        true,
+		"defs":           true,
+		"lineargradient": true,
+		"radialgradient": true,
+		"stop":           true,
+		"clippath":       true,
+		"mask":           true,
+		"symbol":         true,
+		"use":            true,
 	}
 	forbiddenExactEnvKeys = map[string]bool{
 		"PATH":                   true,
@@ -132,6 +164,8 @@ type EnvKeySpec struct {
 type Spec struct {
 	ID                 string                           `json:"id" yaml:"id"`
 	Name               string                           `json:"name" yaml:"name"`
+	PluginVersion      string                           `json:"plugin_version,omitempty" yaml:"plugin_version,omitempty"`
+	IconSVG            string                           `json:"icon_svg,omitempty" yaml:"icon_svg,omitempty"`
 	Description        string                           `json:"description,omitempty" yaml:"description,omitempty"`
 	Source             string                           `json:"-" yaml:"-"`
 	Command            string                           `json:"command" yaml:"command"`
@@ -158,15 +192,18 @@ type Execution struct {
 
 // ConfigureInput carries an owner's data-only update for one harness.
 type ConfigureInput struct {
-	HarnessID    string
-	Enabled      *bool
-	EnvEntries   []wire.AcpHarnessEnvEntry
-	ClearEnvKeys []string
+	HarnessID       string
+	Enabled         *bool
+	AllowUnverified *bool
+	Uninstall       bool
+	EnvEntries      []wire.AcpHarnessEnvEntry
+	ClearEnvKeys    []string
 }
 
 type storedState struct {
-	Schema    string                        `json:"schema"`
-	Harnesses map[string]storedHarnessEntry `json:"harnesses"`
+	Schema          string                        `json:"schema"`
+	AllowUnverified bool                          `json:"allow_unverified,omitempty"`
+	Harnesses       map[string]storedHarnessEntry `json:"harnesses"`
 }
 
 type storedHarnessEntry struct {
@@ -277,7 +314,9 @@ func BuiltinSpecs() []Spec {
 		{
 			ID:             "dsh",
 			Name:           "DeepSeek Harness",
-			Description:    "DeepSeek official ACP 1.0 coding agent CLI",
+			PluginVersion:  "0.2.2",
+			IconSVG:        DeepSeekIconSVG,
+			Description:    "DeepSeek coding agent harness (dsh) over Agent Client Protocol.",
 			Source:         "builtin",
 			Command:        "dsh",
 			Args:           []string{"--profile", "acp"},
@@ -304,6 +343,75 @@ func BuiltinSpecs() []Spec {
 			HasLocalCredential: dshHasLocalCredential,
 		},
 	}
+}
+
+// SanitizeIconSVG validates a static brand SVG icon, rejecting scripts,
+// external resource references, event handlers, and XML directives.
+func SanitizeIconSVG(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > maxIconSVGBytes || strings.ContainsRune(trimmed, '\x00') {
+		return ""
+	}
+	decoder := xml.NewDecoder(strings.NewReader(trimmed))
+	sawRoot := false
+	depth := 0
+	for {
+		tok, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return ""
+		}
+		switch node := tok.(type) {
+		case xml.Directive, xml.ProcInst:
+			return ""
+		case xml.StartElement:
+			tag := strings.ToLower(node.Name.Local)
+			if !allowedSVGTags[tag] {
+				return ""
+			}
+			if depth == 0 {
+				if sawRoot || tag != "svg" {
+					return ""
+				}
+				sawRoot = true
+			}
+			depth++
+			for _, attr := range node.Attr {
+				attrName := strings.ToLower(attr.Name.Local)
+				val := strings.TrimSpace(attr.Value)
+				lowerVal := strings.ToLower(val)
+				if strings.HasPrefix(attrName, "on") {
+					return ""
+				}
+				if strings.Contains(lowerVal, "javascript:") ||
+					strings.Contains(lowerVal, "vbscript:") ||
+					strings.Contains(lowerVal, "data:") ||
+					strings.Contains(lowerVal, "<script") {
+					return ""
+				}
+				if attrName == "href" || attrName == "src" {
+					if val != "" && !strings.HasPrefix(val, "#") {
+						return ""
+					}
+				}
+				if attrName == "style" {
+					if strings.Contains(lowerVal, "url(") ||
+						strings.Contains(lowerVal, "@import") ||
+						strings.Contains(lowerVal, "expression") {
+						return ""
+					}
+				}
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
+	if !sawRoot || depth != 0 {
+		return ""
+	}
+	return trimmed
 }
 
 func dshHasLocalCredential(env map[string]string) bool {
@@ -344,8 +452,9 @@ func specHasCustomURL(spec Spec, env map[string]string) bool {
 	return false
 }
 
-// LoadLocalManifests reads owner-only (`0600`) harness manifests from dir.
-// Invalid, non-private, or colliding files are logged and skipped.
+// LoadLocalManifests reads owner-only (`0600`) harness manifests from dir
+// (either flat `*.{yaml,yml,json}` files or `<id>/manifest.{json,yaml,yml}`
+// plugin directories). Invalid, non-private, or colliding files are logged and skipped.
 func LoadLocalManifests(dir string) []Spec {
 	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
 		return nil
@@ -354,52 +463,99 @@ func LoadLocalManifests(dir string) []Spec {
 	if err != nil {
 		return nil
 	}
-	builtins := map[string]bool{}
+	builtins := map[string]Spec{}
 	for _, b := range BuiltinSpecs() {
-		builtins[b.ID] = true
+		builtins[b.ID] = b
 	}
 	seen := map[string]bool{}
 	var out []Spec
+	loadOne := func(manifestPath, iconFallbackPath string) {
+		data, readErr := privatefs.ReadFile(manifestPath, maxManifestBytes)
+		if readErr != nil {
+			slog.Warn("acp_harness.manifest_rejected", "path", manifestPath, "reason", "not_private_or_unreadable")
+			return
+		}
+		var spec Spec
+		if err := yaml.Unmarshal(data, &spec); err != nil {
+			slog.Warn("acp_harness.manifest_rejected", "path", manifestPath, "reason", "invalid_syntax")
+			return
+		}
+		if strings.TrimSpace(spec.IconSVG) == "" && iconFallbackPath != "" {
+			if iconBytes, iconErr := privatefs.ReadFile(iconFallbackPath, maxIconSVGBytes); iconErr == nil {
+				spec.IconSVG = string(iconBytes)
+			}
+		}
+		normalized, valid := normalizeLocalSpec(spec, builtins, seen)
+		if !valid {
+			slog.Warn("acp_harness.manifest_rejected", "path", manifestPath, "id", spec.ID, "reason", "invalid_fields")
+			return
+		}
+		seen[normalized.ID] = true
+		out = append(out, normalized)
+	}
 	for _, entry := range entries {
 		if entry.IsDir() {
+			if !harnessIDPattern.MatchString(entry.Name()) {
+				continue
+			}
+			subDir := filepath.Join(dir, entry.Name())
+			for _, candidate := range []string{"manifest.json", "manifest.yaml", "manifest.yml"} {
+				manifestPath := filepath.Join(subDir, candidate)
+				if info, statErr := os.Lstat(manifestPath); statErr == nil && info.Mode().IsRegular() {
+					loadOne(manifestPath, filepath.Join(subDir, "icon.svg"))
+					break
+				}
+			}
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(entry.Name()))
 		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
 			continue
 		}
-		fullPath := filepath.Join(dir, entry.Name())
-		data, readErr := privatefs.ReadFile(fullPath, maxManifestBytes)
-		if readErr != nil {
-			slog.Warn("acp_harness.manifest_rejected", "path", fullPath, "reason", "not_private_or_unreadable")
-			continue
-		}
-		var spec Spec
-		if err := yaml.Unmarshal(data, &spec); err != nil {
-			slog.Warn("acp_harness.manifest_rejected", "path", fullPath, "reason", "invalid_syntax")
-			continue
-		}
-		normalized, valid := normalizeLocalSpec(spec, builtins, seen)
-		if !valid {
-			slog.Warn("acp_harness.manifest_rejected", "path", fullPath, "id", spec.ID, "reason", "invalid_fields")
-			continue
-		}
-		seen[normalized.ID] = true
-		out = append(out, normalized)
+		loadOne(filepath.Join(dir, entry.Name()), "")
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
-func normalizeLocalSpec(spec Spec, builtins, seen map[string]bool) (Spec, bool) {
+func normalizeLocalSpec(spec Spec, builtins map[string]Spec, seen map[string]bool) (Spec, bool) {
 	spec.ID = strings.TrimSpace(spec.ID)
 	spec.Name = strings.TrimSpace(spec.Name)
+	spec.PluginVersion = clipString(strings.TrimSpace(spec.PluginVersion), 64)
 	spec.Description = clipString(strings.TrimSpace(spec.Description), 280)
 	spec.Command = strings.TrimSpace(spec.Command)
 	spec.InstallHint = clipString(strings.TrimSpace(spec.InstallHint), 240)
 	spec.DocsURL = clipString(strings.TrimSpace(spec.DocsURL), 512)
-	if !harnessIDPattern.MatchString(spec.ID) || reservedIDs[spec.ID] || builtins[spec.ID] || seen[spec.ID] {
+	if !harnessIDPattern.MatchString(spec.ID) || reservedIDs[spec.ID] || seen[spec.ID] {
 		return Spec{}, false
+	}
+	if builtin, isBuiltin := builtins[spec.ID]; isBuiltin {
+		if spec.Command != builtin.Command || !slices.Equal(spec.Args, builtin.Args) {
+			return Spec{}, false
+		}
+		merged := builtin
+		if spec.Name != "" && len(spec.Name) <= 120 {
+			merged.Name = spec.Name
+		}
+		if spec.PluginVersion != "" {
+			merged.PluginVersion = spec.PluginVersion
+		}
+		if sanitized := SanitizeIconSVG(spec.IconSVG); sanitized != "" {
+			merged.IconSVG = sanitized
+		}
+		if spec.Description != "" {
+			merged.Description = spec.Description
+		}
+		if spec.InstallHint != "" {
+			merged.InstallHint = spec.InstallHint
+		}
+		if spec.DocsURL != "" {
+			if cleanedURL, err := validateHTTPURL(spec.DocsURL); err == nil {
+				merged.DocsURL = cleanedURL
+			}
+		}
+		merged.Source = "builtin"
+		return merged, true
 	}
 	if spec.Name == "" || len(spec.Name) > 120 || spec.Command == "" || strings.ContainsRune(spec.Command, '\x00') {
 		return Spec{}, false
@@ -434,6 +590,7 @@ func normalizeLocalSpec(spec Spec, builtins, seen map[string]bool) (Spec, bool) 
 		envSeen[item.Key] = true
 		cleanedEnv = append(cleanedEnv, item)
 	}
+	spec.IconSVG = SanitizeIconSVG(spec.IconSVG)
 	spec.AllowedEnv = cleanedEnv
 	spec.Source = "local"
 	return spec, true
@@ -513,10 +670,58 @@ func (m *Manager) writeStore(state storedState) error {
 	return privatefs.WriteFile(path, encoded, false)
 }
 
-func (m *Manager) allSpecs() []Spec {
-	specs := BuiltinSpecs()
-	specs = append(specs, LoadLocalManifests(m.harnessesDir)...)
+func (m *Manager) activeSpecs(state storedState) []Spec {
+	localSpecs := LoadLocalManifests(m.harnessesDir)
+	present := make(map[string]bool, len(localSpecs))
+	for _, s := range localSpecs {
+		present[s.ID] = true
+	}
+	var specs []Spec
+	for _, b := range BuiltinSpecs() {
+		if present[b.ID] {
+			continue
+		}
+		if _, configured := state.Harnesses[b.ID]; configured {
+			specs = append(specs, b)
+		}
+	}
+	specs = append(specs, localSpecs...)
+	sort.Slice(specs, func(i, j int) bool {
+		if specs[i].Source != specs[j].Source {
+			return specs[i].Source == "builtin"
+		}
+		return specs[i].ID < specs[j].ID
+	})
 	return specs
+}
+
+func (m *Manager) lookupSpecForConfigure(harnessID string, state storedState) *Spec {
+	for _, spec := range m.activeSpecs(state) {
+		if spec.ID == harnessID {
+			s := spec
+			return &s
+		}
+	}
+	for _, spec := range BuiltinSpecs() {
+		if spec.ID == harnessID {
+			s := spec
+			return &s
+		}
+	}
+	return nil
+}
+
+func (m *Manager) removeLocalManifestFiles(harnessID string) {
+	if m.harnessesDir == "" || !filepath.IsAbs(m.harnessesDir) || !harnessIDPattern.MatchString(harnessID) {
+		return
+	}
+	subDir := filepath.Join(m.harnessesDir, harnessID)
+	if rel, err := filepath.Rel(m.harnessesDir, subDir); err == nil && rel == harnessID {
+		_ = os.RemoveAll(subDir)
+	}
+	for _, ext := range []string{".json", ".yaml", ".yml"} {
+		_ = os.Remove(filepath.Join(m.harnessesDir, harnessID+ext))
+	}
 }
 
 func (m *Manager) baseEnvironment() map[string]string {
@@ -615,9 +820,10 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 	}, true
 }
 
-// Configure updates the persisted `enabled` flag and allowlisted `env` keys for
-// one trusted harness on this Computer, probes its live ACP catalog when
-// enabled and installed, and returns its redacted diagnostic view.
+// Configure updates the persisted `enabled` flag, local trust policy,
+// uninstall state, and allowlisted `env` keys for one trusted harness on this
+// Computer, probes its live ACP catalog when enabled and installed, and
+// returns its redacted diagnostic view.
 func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.AcpHarnessDiagnostic, error) {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
@@ -626,16 +832,88 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 	if !harnessIDPattern.MatchString(harnessID) {
 		return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeInvalidConfig, Message: "Harness ID is invalid."}
 	}
-	var target *Spec
-	for _, spec := range m.allSpecs() {
-		if spec.ID == harnessID {
-			s := spec
-			target = &s
-			break
+
+	state := m.readStore()
+
+	if harnessID == LocalPolicyHarnessID {
+		if input.AllowUnverified == nil || input.Enabled != nil || input.Uninstall || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
+			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeInvalidConfig, Message: "Local plugin policy only accepts allow_unverified."}
 		}
+		wasAllowed := state.AllowUnverified
+		state.AllowUnverified = *input.AllowUnverified
+		if err := m.writeStore(state); err != nil {
+			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "Could not save local plugin policy on this Computer."}
+		}
+		if wasAllowed && !state.AllowUnverified {
+			m.cacheMu.Lock()
+			for id, item := range m.active {
+				if item.spec.Source == "local" {
+					_ = native.StopParkedExternalACPResidents(id, "unverified_disabled")
+				}
+			}
+			m.cacheMu.Unlock()
+		}
+		if m.onChanged != nil {
+			m.onChanged(ctx)
+		}
+		allowVal := state.AllowUnverified
+		return wire.AcpHarnessDiagnostic{
+			ID:                LocalPolicyHarnessID,
+			Name:              "Local plugin execution",
+			Source:            "local",
+			Enabled:           allowVal,
+			Installed:         true,
+			Status:            "ready",
+			AllowUnverified:   &allowVal,
+			AllowedEnv:        []wire.AcpHarnessEnvKeySpec{},
+			ConfiguredEnvKeys: []string{},
+			Models:            []wire.RuntimeModel{},
+		}, nil
 	}
+
+	target := m.lookupSpecForConfigure(harnessID, state)
 	if target == nil {
 		return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeNotFound, Message: fmt.Sprintf("ACP harness %q is not registered on this Computer.", harnessID)}
+	}
+
+	if input.Uninstall {
+		if input.Enabled != nil || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
+			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeInvalidConfig, Message: "Uninstall cannot be combined with credential or enable updates."}
+		}
+		if input.AllowUnverified != nil {
+			state.AllowUnverified = *input.AllowUnverified
+		}
+		delete(state.Harnesses, harnessID)
+		if err := m.writeStore(state); err != nil {
+			return wire.AcpHarnessDiagnostic{}, &HarnessError{Code: CodeProbeFailed, Message: "Could not update ACP harness store on this Computer."}
+		}
+		m.removeLocalManifestFiles(harnessID)
+		m.invalidateCacheForHarness(harnessID)
+		_ = native.StopParkedExternalACPResidents(harnessID, "uninstalled")
+		m.cacheMu.Lock()
+		delete(m.active, harnessID)
+		m.cacheMu.Unlock()
+		if m.onChanged != nil {
+			m.onChanged(ctx)
+		}
+		uninstalled := true
+		allowVal := state.AllowUnverified
+		return wire.AcpHarnessDiagnostic{
+			ID:                target.ID,
+			Name:              target.Name,
+			PluginVersion:     target.PluginVersion,
+			IconSvg:           target.IconSVG,
+			Description:       target.Description,
+			Source:            target.Source,
+			Enabled:           false,
+			Installed:         false,
+			Uninstalled:       &uninstalled,
+			AllowUnverified:   &allowVal,
+			Status:            "not_installed",
+			AllowedEnv:        []wire.AcpHarnessEnvKeySpec{},
+			ConfiguredEnvKeys: []string{},
+			Models:            []wire.RuntimeModel{},
+		}, nil
 	}
 
 	allowedByKey := make(map[string]EnvKeySpec, len(target.AllowedEnv))
@@ -661,7 +939,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 		}
 	}
 
-	state := m.readStore()
+	if input.AllowUnverified != nil {
+		state.AllowUnverified = *input.AllowUnverified
+	}
 	existing := state.Harnesses[harnessID]
 	nextEnv := maps.Clone(existing.Env)
 	if nextEnv == nil {
@@ -700,7 +980,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 
 	baseEnv := m.baseEnvironment()
 	m.invalidateCacheForHarness(harnessID)
-	resolved := m.evaluateHarness(ctx, *target, candidate, baseEnv, true)
+	resolved := m.evaluateHarness(ctx, *target, candidate, state.AllowUnverified, baseEnv, true)
 	if enabled && resolved.installed && submittedCredentials {
 		if resolved.diagnostic.Status == "authentication_required" {
 			return wire.AcpHarnessDiagnostic{}, &HarnessError{
@@ -751,7 +1031,8 @@ func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provi
 		baseEnv = m.baseEnvironment()
 	}
 	state := m.readStore()
-	specs := m.allSpecs()
+	allowVal := state.AllowUnverified
+	specs := m.activeSpecs(state)
 
 	harnesses := make([]wire.AcpHarnessDiagnostic, 0, len(specs))
 	aggregatedModels := make([]provider.RuntimeModel, 0)
@@ -766,7 +1047,7 @@ func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provi
 
 	for _, spec := range specs {
 		entry := state.Harnesses[spec.ID]
-		resolved := m.evaluateHarness(ctx, spec, entry, baseEnv, false)
+		resolved := m.evaluateHarness(ctx, spec, entry, state.AllowUnverified, baseEnv, false)
 		nextActive[spec.ID] = resolved
 		harnesses = append(harnesses, resolved.diagnostic)
 		if !resolved.enabled || !resolved.installed {
@@ -823,14 +1104,15 @@ func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provi
 	m.cacheMu.Unlock()
 
 	diag := provider.RuntimeDiagnostic{
-		Type:           "acp",
-		Protocol:       "acp",
-		CheckedAt:      checkedAt,
-		Version:        firstVersion,
-		Models:         aggregatedModels,
-		Harnesses:      harnesses,
-		ExecutablePath: firstExec,
-		EntryPath:      firstEntry,
+		Type:            "acp",
+		Protocol:        "acp",
+		CheckedAt:       checkedAt,
+		Version:         firstVersion,
+		Models:          aggregatedModels,
+		Harnesses:       harnesses,
+		AllowUnverified: &allowVal,
+		ExecutablePath:  firstExec,
+		EntryPath:       firstEntry,
 	}
 	switch {
 	case anyReady:
@@ -842,7 +1124,7 @@ func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provi
 		} else {
 			diag.Error = &provider.DiagnosticError{
 				Code:    "RUNTIME_AUTHENTICATION_REQUIRED",
-				Message: "Configure an API key for the installed ACP harness in Settings > Computers",
+				Message: "Configure an API key for the installed ACP harness in Settings > Plugins",
 			}
 		}
 	case anyError:
@@ -879,6 +1161,7 @@ func (m *Manager) evaluateHarness(
 	ctx context.Context,
 	spec Spec,
 	stored storedHarnessEntry,
+	allowUnverified bool,
 	baseEnv map[string]string,
 	forceLive bool,
 ) resolvedHarness {
@@ -916,6 +1199,7 @@ func (m *Manager) evaluateHarness(
 
 	entryPath, execPath, modUnixNs := findHarnessExecutable(spec.Command, baseEnv)
 	installed := execPath != ""
+	allowCopy := allowUnverified
 
 	out := resolvedHarness{
 		spec:           spec,
@@ -927,16 +1211,37 @@ func (m *Manager) evaluateHarness(
 		diagnostic: wire.AcpHarnessDiagnostic{
 			ID:                spec.ID,
 			Name:              spec.Name,
+			PluginVersion:     spec.PluginVersion,
+			IconSvg:           spec.IconSVG,
 			Description:       spec.Description,
 			Source:            spec.Source,
 			Enabled:           enabled,
 			Installed:         installed,
+			AllowUnverified:   &allowCopy,
 			AllowedEnv:        allowedWire,
 			ConfiguredEnvKeys: configuredKeys,
 			Models:            []wire.RuntimeModel{},
 			InstallHint:       spec.InstallHint,
 			DocsURL:           spec.DocsURL,
 		},
+	}
+	if spec.Source == "local" && !allowUnverified {
+		out.executablePath = ""
+		out.entryPath = ""
+		if !enabled {
+			out.diagnostic.Status = "not_installed"
+			out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
+				Code:    "RUNTIME_NOT_INSTALLED",
+				Message: fmt.Sprintf("%s is disabled on this Computer", spec.Name),
+			}
+			return out
+		}
+		out.diagnostic.Status = "error"
+		out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
+			Code:    "RUNTIME_DIAGNOSTIC_FAILED",
+			Message: "Enable 'Allow unverified local plugins' in Settings > Plugins to run this plugin.",
+		}
+		return out
 	}
 	if !installed {
 		out.diagnostic.Status = "not_installed"
@@ -968,7 +1273,7 @@ func (m *Manager) evaluateHarness(
 		out.diagnostic.Status = "authentication_required"
 		out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
 			Code:    "RUNTIME_AUTHENTICATION_REQUIRED",
-			Message: fmt.Sprintf("Configure an API key for %s in Settings > Computers", spec.Name),
+			Message: fmt.Sprintf("Configure an API key for %s in Settings > Plugins", spec.Name),
 		}
 		return out
 	}

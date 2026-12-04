@@ -25,10 +25,14 @@ var defaultLocalRuntimeModels = map[string]httpapi.AgentModel{
 type storedAcpHarnessDiagnostic struct {
 	ID                string                         `json:"id"`
 	Name              string                         `json:"name"`
+	PluginVersion     string                         `json:"plugin_version"`
+	IconSVG           string                         `json:"icon_svg"`
 	Description       string                         `json:"description"`
 	Source            string                         `json:"source"`
 	Enabled           bool                           `json:"enabled"`
 	Installed         bool                           `json:"installed"`
+	Uninstalled       *bool                          `json:"uninstalled"`
+	AllowUnverified   *bool                          `json:"allow_unverified"`
 	Status            string                         `json:"status"`
 	Version           string                         `json:"version"`
 	AllowedEnv        []httpapi.AcpHarnessEnvKeySpec `json:"allowed_env"`
@@ -49,11 +53,12 @@ type storedAcpHarnessDiagnostic struct {
 }
 
 type storedRuntimeDiagnostic struct {
-	Type      string                       `json:"type"`
-	Status    string                       `json:"status"`
-	Version   string                       `json:"version"`
-	Harnesses []storedAcpHarnessDiagnostic `json:"harnesses"`
-	Error     *struct {
+	Type            string                       `json:"type"`
+	Status          string                       `json:"status"`
+	Version         string                       `json:"version"`
+	Harnesses       []storedAcpHarnessDiagnostic `json:"harnesses"`
+	AllowUnverified *bool                        `json:"allow_unverified"`
+	Error           *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -142,7 +147,7 @@ func projectStoredLocalComputerWithGrants(row store.RuntimeLocalComputer, tenant
 	// 20s heartbeat keeps a connected Computer inside the freshness window.
 	online := row.Status == "online" && row.LastSeenAt.Valid &&
 		!row.LastSeenAt.Time.After(now) && now.Sub(row.LastSeenAt.Time) <= LocalComputerObservationFreshness
-	runtimes, acpHarnesses, err := projectStoredRuntimesAndHarnesses(row.RuntimeDiagnostics)
+	runtimes, acpHarnesses, acpAllowUnverified, err := projectStoredRuntimesAndHarnesses(row.RuntimeDiagnostics)
 	if err != nil {
 		return httpapi.LocalComputer{}, false, err
 	}
@@ -151,6 +156,7 @@ func projectStoredLocalComputerWithGrants(row store.RuntimeLocalComputer, tenant
 		Status:          httpapi.LocalComputerStatusOffline,
 		UpgradeRequired: row.Status == "upgrade_required",
 		Runtimes:        runtimes, WorkspaceGrants: grants,
+		AcpAllowUnverified: acpAllowUnverified,
 	}
 	if len(acpHarnesses) > 0 {
 		item.AcpHarnesses = &acpHarnesses
@@ -175,28 +181,35 @@ func projectStoredLocalComputerWithGrants(row store.RuntimeLocalComputer, tenant
 }
 
 func projectStoredRuntimes(raw []byte) ([]httpapi.LocalComputerRuntime, error) {
-	runtimes, _, err := projectStoredRuntimesAndHarnesses(raw)
+	runtimes, _, _, err := projectStoredRuntimesAndHarnesses(raw)
 	return runtimes, err
 }
 
-func projectStoredRuntimesAndHarnesses(raw []byte) ([]httpapi.LocalComputerRuntime, []httpapi.LocalComputerAcpHarness, error) {
+func projectStoredRuntimesAndHarnesses(raw []byte) ([]httpapi.LocalComputerRuntime, []httpapi.LocalComputerAcpHarness, *bool, error) {
 	active, err := agentruntimestate.ActiveLocalRuntimeDiagnostics(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var diagnostics []storedRuntimeDiagnostic
 	if err := json.Unmarshal(active, &diagnostics); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	runtimes := make([]httpapi.LocalComputerRuntime, 0, len(diagnostics))
 	var harnesses []httpapi.LocalComputerAcpHarness
+	var acpAllowUnverified *bool
 	for _, diagnostic := range diagnostics {
 		status := httpapi.LocalRuntimeDiagnosticStatus(diagnostic.Status)
 		if !agentruntimestate.IsSupportedLocalRuntimeType(diagnostic.Type) || !status.Valid() {
 			continue
 		}
-		if diagnostic.Type == "acp" && len(diagnostic.Harnesses) > 0 {
-			harnesses = projectAcpHarnesses(diagnostic.Harnesses)
+		if diagnostic.Type == "acp" {
+			if diagnostic.AllowUnverified != nil {
+				val := *diagnostic.AllowUnverified
+				acpAllowUnverified = &val
+			}
+			if len(diagnostic.Harnesses) > 0 {
+				harnesses = projectAcpHarnesses(diagnostic.Harnesses)
+			}
 		}
 		runtime := httpapi.LocalComputerRuntime{
 			Type: httpapi.LocalRuntimeType(diagnostic.Type), Status: status, Models: storedRuntimeModels(diagnostic),
@@ -218,7 +231,7 @@ func projectStoredRuntimesAndHarnesses(raw []byte) ([]httpapi.LocalComputerRunti
 	slices.SortFunc(runtimes, func(left, right httpapi.LocalComputerRuntime) int {
 		return strings.Compare(string(left.Type), string(right.Type))
 	})
-	return runtimes, harnesses, nil
+	return runtimes, harnesses, acpAllowUnverified, nil
 }
 
 func projectAcpHarnesses(stored []storedAcpHarnessDiagnostic) []httpapi.LocalComputerAcpHarness {
@@ -271,6 +284,22 @@ func projectAcpHarnesses(stored []storedAcpHarnessDiagnostic) []httpapi.LocalCom
 			AllowedEnv:        allowedEnv,
 			ConfiguredEnvKeys: configuredKeys,
 			Models:            models,
+		}
+		if item.PluginVersion != "" {
+			pv := item.PluginVersion
+			projected.PluginVersion = &pv
+		}
+		if item.IconSVG != "" && len(item.IconSVG) <= 16384 {
+			icon := item.IconSVG
+			projected.IconSvg = &icon
+		}
+		if item.Uninstalled != nil {
+			un := *item.Uninstalled
+			projected.Uninstalled = &un
+		}
+		if item.AllowUnverified != nil {
+			au := *item.AllowUnverified
+			projected.AllowUnverified = &au
 		}
 		if item.Description != "" {
 			desc := item.Description

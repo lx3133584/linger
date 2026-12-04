@@ -101,11 +101,10 @@ describe("AcpHarnessSetupDialog in ComputerDetail", () => {
       />,
     );
 
-    expect(screen.getByText("External ACP harnesses")).toBeVisible();
     expect(screen.getByText("DeepSeek Harness")).toBeVisible();
     expect(screen.getByText("API key required")).toBeVisible();
 
-    fireEvent.click(screen.getByRole("button", { name: "Set API key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(
       screen.getByRole("heading", { name: "Configure DeepSeek Harness" }),
     ).toBeVisible();
@@ -162,10 +161,9 @@ describe("AcpHarnessSetupDialog in ComputerDetail", () => {
         viewerIsOwner={false}
       />,
     );
-    expect(screen.getByText("Ready · 1 model")).toBeVisible();
-    expect(screen.getByText("Owner only")).toBeVisible();
+    expect(screen.getAllByText("DeepSeek Harness").length).toBeGreaterThan(0);
     expect(
-      screen.queryByRole("button", { name: "Configure" }),
+      screen.queryByRole("button", { name: "Configure DeepSeek Harness" }),
     ).not.toBeInTheDocument();
     unmount();
 
@@ -187,7 +185,9 @@ describe("AcpHarnessSetupDialog in ComputerDetail", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Configure DeepSeek Harness" }),
+    );
     expect(screen.getByText("Saved")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     fireEvent.click(screen.getByRole("button", { name: "Save & check" }));

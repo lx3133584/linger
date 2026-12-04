@@ -697,13 +697,25 @@ function PanelAgentRuntimeDetails({
 }) {
   const t = useT();
   const type = placement?.runtime_type ?? "codex";
-  const name = {
-    codex: "Codex",
-    claude: "Claude Code",
-    pi: "Pi",
-    antigravity: "Antigravity",
-    acp: "ACP",
-  }[type];
+  const acpBrandSeparator =
+    type === "acp" && modelLabel ? modelLabel.indexOf(" \u00b7 ") : -1;
+  const acpBrandName =
+    acpBrandSeparator > 0
+      ? modelLabel!.slice(0, acpBrandSeparator).trim()
+      : undefined;
+  const displayModelLabel =
+    acpBrandSeparator > 0
+      ? modelLabel!.slice(acpBrandSeparator + 3).trim() || modelLabel
+      : modelLabel;
+  const name =
+    acpBrandName ??
+    {
+      codex: "Codex",
+      claude: "Claude Code",
+      pi: "Pi",
+      antigravity: "Antigravity",
+      acp: "ACP",
+    }[type];
   const computer =
     localRuntime?.display_name ||
     placement?.computer_id ||
@@ -743,12 +755,12 @@ function PanelAgentRuntimeDetails({
           icon={<Icon icon={AiBrain01Icon} size={16} />}
           label={t(agentRuntimeMessages.model)}
           value={
-            modelLabel && effort
+            displayModelLabel && effort
               ? t(agentInfoMessages.modelWithEffort, {
-                  model: modelLabel,
+                  model: displayModelLabel,
                   effort,
                 })
-              : modelLabel || effort
+              : displayModelLabel || effort
           }
           chevron={canEdit}
           onClick={canEdit ? () => onEdit("model") : undefined}

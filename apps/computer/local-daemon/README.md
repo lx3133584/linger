@@ -21,9 +21,11 @@ setting from existing Computer configuration on first load. Existing
   the unified ACP 1.0 runner (`internal/provider/native/acp_*.go`) across
   Antigravity and external ACP 1.0 CLIs.
 - `internal/acpharness`: curated (`dsh --profile acp`) and owner-only local
-  (`~/.linger/harnesses/*.{yaml,yml,json}`, `0600`) ACP 1.0 harness registry,
-  double environment-variable lock, `0600` secret persistence in
-  `<StateDirectory>/acp-harnesses.json`, and live ACP model catalog probing.
+  (`~/.linger/harnesses/*.{yaml,yml,json}` or `<id>/manifest.{json,yaml,yml}`,
+  `0600`) ACP 1.0 harness registry, sanitized brand `icon_svg`, `allow_unverified`
+  local child-process gate, double environment-variable lock, `0600` secret
+  persistence in `<StateDirectory>/acp-harnesses.json`, uninstall cleanup, and
+  live ACP model catalog probing.
 - `internal/workspace`: local workspace and Runtime-home preparation.
 - `internal/protocol`: the Daemon's routed command/event model. The wire shapes
   come from the generated `contracts/generated/go/runnergateway` module

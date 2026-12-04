@@ -28,6 +28,7 @@ type RuntimeDiagnostic struct {
 	Version           string                      `json:"version,omitempty"`
 	Models            []RuntimeModel              `json:"models"`
 	Harnesses         []wire.AcpHarnessDiagnostic `json:"harnesses,omitempty"`
+	AllowUnverified   *bool                       `json:"allow_unverified,omitempty"`
 	ModelCatalogError string                      `json:"model_catalog_error,omitempty"`
 	// Preferred marks the Runtime the person chose at installation.
 	Preferred      bool             `json:"preferred,omitempty"`

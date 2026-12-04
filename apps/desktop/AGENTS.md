@@ -105,6 +105,12 @@ Gateway and runs Agents. The daemon exits with the app.
   `desktop.config_unreadable` with the file and reason and shows a dialog
   naming them, with Try Again (reads it again), Show File and Quit; the file
   is never written over.
+- `src/main/local-plugins.ts`: `window.lingerDesktop.plugins.importZip()` opens
+  a native `.zip` file picker in the main process, validates archive limits,
+  forbidden environment keys, and static SVG icons, and writes owner-only
+  `~/.linger/harnesses/<id>/manifest.json` (`0600` in a `0700` directory, plus
+  Windows private ACLs) without sending archive bytes or executable commands
+  over TeamHub.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. Install preflight rejects a previously refused location, checks
   location writability, and on Windows checks both the install home and the

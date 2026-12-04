@@ -109,6 +109,45 @@ command: ../bin/evil
 	if len(specs) != 1 || specs[0].ID != "goose-acp" || specs[0].Source != "local" {
 		t.Fatalf("LoadLocalManifests = %+v, want single goose-acp local spec", specs)
 	}
+
+	// Subdirectory plugin bundle matching curated dsh command + args activates builtin dsh with icon.
+	dshDir := filepath.Join(dir, "dsh")
+	if err := os.MkdirAll(dshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dshManifest := filepath.Join(dshDir, "manifest.json")
+	if err := os.WriteFile(dshManifest, []byte(`{"id":"dsh","name":"DeepSeek Harness","plugin_version":"0.2.2","command":"dsh","args":["--profile","acp"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dshManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specsWithDsh := LoadLocalManifests(dir)
+	if len(specsWithDsh) != 2 || specsWithDsh[0].ID != "dsh" || specsWithDsh[0].Source != "builtin" || specsWithDsh[0].IconSVG == "" {
+		t.Fatalf("expected curated dsh + goose-acp, got %+v", specsWithDsh)
+	}
+}
+
+func TestSanitizeIconSVGBlocksScriptsAndExternalReferences(t *testing.T) {
+	if SanitizeIconSVG(DeepSeekIconSVG) == "" {
+		t.Fatal("expected DeepSeekIconSVG to pass sanitization")
+	}
+	malicious := []string{
+		`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><path d="M0 0"/></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`,
+		`<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg><title>&xxe;</title></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/track.png"/></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg"><path style="fill:url(https://evil.example/x)"/></svg>`,
+		`<div>not an svg</div>`,
+	}
+	for _, raw := range malicious {
+		if got := SanitizeIconSVG(raw); got != "" {
+			t.Fatalf("expected malicious SVG %q to be rejected, got %q", raw, got)
+		}
+	}
 }
 
 func TestManagerConfigurePersistsPrivateStoreProbesAndIsolatesHarnessEnv(t *testing.T) {
@@ -198,12 +237,37 @@ allowed_env:
 		OnChanged:          func(context.Context) { changed++ },
 	})
 
-	// Unallowed key must be refused before touching disk.
+	// Unverified local plugins are blocked from spawning child processes until AllowUnverified is enabled.
+	gatedAgg := mgr.Discover(t.Context(), baseEnv)
+	if gatedAgg.AllowUnverified == nil || *gatedAgg.AllowUnverified {
+		t.Fatalf("expected AllowUnverified=false by default, got %+v", gatedAgg.AllowUnverified)
+	}
+	if _, ok := mgr.ResolveModelExecution("alpha/alpha-fast", baseEnv); ok {
+		t.Fatal("expected unverified local plugin execution to be blocked before AllowUnverified")
+	}
 	_, err := mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID:  "alpha",
+		EnvEntries: []wire.AcpHarnessEnvEntry{{Key: "ALPHA_API_KEY", Value: "sk-live-alpha"}},
+	})
+	var harnessErr *HarnessError
+	if !errors.As(err, &harnessErr) || harnessErr.Code != CodeProbeFailed {
+		t.Fatalf("expected CodeProbeFailed while AllowUnverified is false, got %v", err)
+	}
+
+	allowTrue := true
+	policyDiag, err := mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID:       LocalPolicyHarnessID,
+		AllowUnverified: &allowTrue,
+	})
+	if err != nil || policyDiag.AllowUnverified == nil || !*policyDiag.AllowUnverified {
+		t.Fatalf("enable AllowUnverified failed: diag=%+v err=%v", policyDiag, err)
+	}
+
+	// Unallowed key must be refused before touching disk.
+	_, err = mgr.Configure(t.Context(), ConfigureInput{
 		HarnessID:  "alpha",
 		EnvEntries: []wire.AcpHarnessEnvEntry{{Key: "UNDECLARED_KEY", Value: "secret"}},
 	})
-	var harnessErr *HarnessError
 	if !errors.As(err, &harnessErr) || harnessErr.Code != CodeInvalidConfig {
 		t.Fatalf("expected CodeInvalidConfig for undeclared key, got %v", err)
 	}
@@ -248,8 +312,8 @@ allowed_env:
 	if !slices.Equal(diag.ConfiguredEnvKeys, []string{"ALPHA_API_KEY", "ALPHA_BASE_URL"}) {
 		t.Fatalf("unexpected configured_env_keys: %v", diag.ConfiguredEnvKeys)
 	}
-	if changed != 1 {
-		t.Fatalf("OnChanged count = %d, want 1", changed)
+	if changed != 2 {
+		t.Fatalf("OnChanged count = %d, want 2", changed)
 	}
 
 	info, err := os.Stat(filepath.Join(stateDir, storeFileName))
@@ -286,5 +350,20 @@ allowed_env:
 	}
 	if _, leaked := execSpec.Environment["BETA_SECRET"]; leaked {
 		t.Fatal("BETA_SECRET leaked into alpha execution environment")
+	}
+
+	// Uninstalling alpha removes its manifest and persisted state.
+	uninstallDiag, err := mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID: "alpha",
+		Uninstall: true,
+	})
+	if err != nil || uninstallDiag.Uninstalled == nil || !*uninstallDiag.Uninstalled {
+		t.Fatalf("Uninstall alpha failed: diag=%+v err=%v", uninstallDiag, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(harnessesDir, "alpha.yaml")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected alpha.yaml to be deleted on uninstall, statErr=%v", statErr)
+	}
+	if _, ok := mgr.ResolveModelExecution("alpha/alpha-pro", baseEnv); ok {
+		t.Fatal("ResolveModelExecution succeeded after uninstall")
 	}
 }

@@ -86,10 +86,12 @@ func (d *Daemon) handleAcpHarnessCommand(ctx context.Context, stream transport.S
 	defer cancel()
 
 	diagnostic, cfgErr := d.acpHarness.Configure(commandCtx, acpharness.ConfigureInput{
-		HarnessID:    request.HarnessID,
-		Enabled:      request.Enabled,
-		EnvEntries:   request.EnvEntries,
-		ClearEnvKeys: request.ClearEnvKeys,
+		HarnessID:       request.HarnessID,
+		Enabled:         request.Enabled,
+		AllowUnverified: request.AllowUnverified,
+		Uninstall:       request.Uninstall != nil && *request.Uninstall,
+		EnvEntries:      request.EnvEntries,
+		ClearEnvKeys:    request.ClearEnvKeys,
 	})
 	if cfgErr != nil {
 		var typed *acpharness.HarnessError

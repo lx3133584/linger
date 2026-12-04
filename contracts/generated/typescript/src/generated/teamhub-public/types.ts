@@ -5072,6 +5072,10 @@ export interface components {
       installed: boolean;
       status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
       version?: string;
+      plugin_version?: string;
+      icon_svg?: string;
+      uninstalled?: boolean;
+      allow_unverified?: boolean;
       install_hint?: string;
       docs_url?: string;
       allowed_env: components["schemas"]["AcpHarnessEnvKeySpec"][];
@@ -5109,6 +5113,8 @@ export interface components {
       runtimes: components["schemas"]["LocalComputerRuntime"][];
       /** @description Curated and locally registered external ACP 1.0 CLI harnesses reported by this Computer, without secret values or executable commands. */
       acp_harnesses?: components["schemas"]["LocalComputerAcpHarness"][];
+      /** @description Whether the owner enabled execution of unverified community local plugins on this Computer. */
+      acp_allow_unverified?: boolean;
       workspace_grants: components["schemas"]["LocalComputerWorkspaceGrant"][];
     };
     LocalComputerPage: {
@@ -6440,6 +6446,8 @@ export interface components {
     /** @description Owner data-only configuration update for a locally trusted ACP harness. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file. */
     AcpHarnessConfigureRequest: {
       enabled?: boolean;
+      allow_unverified?: boolean;
+      uninstall?: boolean;
       env?: {
         [key: string]: string;
       };
@@ -6450,6 +6458,7 @@ export interface components {
       computer_id: components["schemas"]["Id"];
       viewer_is_owner: boolean;
       online: boolean;
+      allow_unverified?: boolean;
       harness: components["schemas"]["LocalComputerAcpHarness"];
     };
     /**

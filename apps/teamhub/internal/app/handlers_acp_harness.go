@@ -103,10 +103,11 @@ func (a *App) configureLocalComputerAcpHarness(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, httpapi.AcpHarnessConfigureView{
-		ComputerId:    computer.ComputerID,
-		ViewerIsOwner: true,
-		Online:        true,
-		Harness:       publicHarness,
+		ComputerId:      computer.ComputerID,
+		ViewerIsOwner:   true,
+		Online:          true,
+		AllowUnverified: publicHarness.AllowUnverified,
+		Harness:         publicHarness,
 	})
 }
 

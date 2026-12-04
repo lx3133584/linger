@@ -2161,6 +2161,8 @@ export interface components {
     /** @description Owner data-only configuration update for a locally trusted ACP harness. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file. */
     AcpHarnessConfigureRequest: {
       enabled?: boolean;
+      allow_unverified?: boolean;
+      uninstall?: boolean;
       env?: {
         [key: string]: string;
       };
@@ -2213,6 +2215,10 @@ export interface components {
       installed: boolean;
       status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
       version?: string;
+      plugin_version?: string;
+      icon_svg?: string;
+      uninstalled?: boolean;
+      allow_unverified?: boolean;
       install_hint?: string;
       docs_url?: string;
       allowed_env: components["schemas"]["AcpHarnessEnvKeySpec"][];

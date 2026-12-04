@@ -293,6 +293,10 @@ type AcpHarnessDiagnostic struct {
 	Installed         bool                       `json:"installed"`
 	Status            string                     `json:"status"`
 	Version           string                     `json:"version,omitempty"`
+	PluginVersion     string                     `json:"plugin_version,omitempty"`
+	IconSvg           string                     `json:"icon_svg,omitempty"`
+	Uninstalled       *bool                      `json:"uninstalled,omitempty"`
+	AllowUnverified   *bool                      `json:"allow_unverified,omitempty"`
 	InstallHint       string                     `json:"install_hint,omitempty"`
 	DocsURL           string                     `json:"docs_url,omitempty"`
 	AllowedEnv        []AcpHarnessEnvKeySpec     `json:"allowed_env"`
@@ -322,6 +326,7 @@ type RuntimeDiagnostic struct {
 	Error             *RuntimeDiagnosticError `json:"error,omitempty"`
 	ManagedServices   []ManagedService        `json:"managed_services,omitempty"`
 	Harnesses         []AcpHarnessDiagnostic  `json:"harnesses,omitempty"`
+	AllowUnverified   *bool                   `json:"allow_unverified,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a RuntimeDiagnostic.
@@ -4479,6 +4484,8 @@ type CapabilityAcpHarness struct {
 	Action          string               `json:"action"`
 	HarnessID       string               `json:"harness_id"`
 	Enabled         *bool                `json:"enabled,omitempty"`
+	AllowUnverified *bool                `json:"allow_unverified,omitempty"`
+	Uninstall       *bool                `json:"uninstall,omitempty"`
 	EnvEntries      []AcpHarnessEnvEntry `json:"env_entries,omitempty"`
 	ClearEnvKeys    []string             `json:"clear_env_keys,omitempty"`
 }

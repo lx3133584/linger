@@ -317,6 +317,9 @@ components:
           description: Curated and locally registered external ACP 1.0 CLI harnesses reported by this Computer, without secret values or executable commands.
           items:
             $ref: "./acp-harness.yaml#/components/schemas/LocalComputerAcpHarness"
+        acp_allow_unverified:
+          type: boolean
+          description: Whether the owner enabled execution of unverified community local plugins on this Computer.
         workspace_grants:
           type: array
           maxItems: 100

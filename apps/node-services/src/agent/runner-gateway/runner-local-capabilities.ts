@@ -607,6 +607,10 @@ export class RunnerLocalCapabilities {
       action: "configure",
       harness_id: command.harnessId,
       ...(command.enabled !== undefined ? { enabled: command.enabled } : {}),
+      ...(command.allowUnverified !== undefined
+        ? { allow_unverified: command.allowUnverified }
+        : {}),
+      ...(command.uninstall ? { uninstall: true } : {}),
       ...(command.envEntries && command.envEntries.length > 0
         ? { env_entries: [...command.envEntries] }
         : {}),

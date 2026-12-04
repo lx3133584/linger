@@ -41,6 +41,11 @@ import type { Message } from "@/i18n/messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import {
+  AcpPluginLogo,
+  resolveAgentAcpHarness,
+  splitAcpHarnessModelId,
+} from "./acp-harness-brand";
 import { AcpHarnessSetupDialog } from "./acp-harness-setup-dialog";
 import {
   agentStatusSummary,
@@ -166,8 +171,44 @@ export function ComputerDetail({
   const isThisComputer =
     desktopComputer?.status?.computerId === computer.computer_id;
   const online = displayStatus === "online";
-  const openSetup = (app: TeamHubLocalRuntimeType, choosable = false) =>
+  const enabledAcpHarnesses = (computer.acp_harnesses ?? []).filter(
+    (item) => item.enabled,
+  );
+  const activeAcpHarnessIds = new Set(
+    agents
+      .flatMap((agent) =>
+        agent.runtime.placement?.runtime_type === "acp"
+          ? [splitAcpHarnessModelId(agent.runtime.model)?.harnessId ?? ""]
+          : [],
+      )
+      .filter(Boolean),
+  );
+  const primaryAcpHarness =
+    agents
+      .map((agent) =>
+        resolveAgentAcpHarness(
+          computer,
+          agent.runtime.placement?.runtime_type,
+          agent.runtime.model,
+        ),
+      )
+      .find(Boolean) ??
+    enabledAcpHarnesses.find((item) => item.status === "ready") ??
+    enabledAcpHarnesses[0];
+
+  const openSetup = (app: TeamHubLocalRuntimeType, choosable = false) => {
+    if (
+      app === "acp" &&
+      primaryAcpHarness &&
+      online &&
+      viewerIsOwner &&
+      onConfigureAcpHarness
+    ) {
+      setAcpHarnessId(primaryAcpHarness.id);
+      return;
+    }
     setSetup({ app, choosable });
+  };
 
   const agentSummary = agentStatusSummary(agentAvailabilities, agents, t);
   const hasAgentAttention = agents.some((agent) =>
@@ -197,6 +238,7 @@ export function ComputerDetail({
         onConnect={onConnect}
         onSetUp={openSetup}
         onUpdate={cliInstallAvailable ? () => setUpdateOpen(true) : undefined}
+        primaryAcpHarness={primaryAcpHarness}
         readiness={readiness}
       />
 
@@ -227,35 +269,31 @@ export function ComputerDetail({
         <AgentChips
           agentAvailabilities={agentAvailabilities}
           agents={agents}
+          computer={computer}
           onOpenAgent={onOpenAgent}
         />
       </HorizontalRailSection>
 
       <HorizontalRailSection
         hint={t(computersMessages.aiAppsHint)}
-        itemCount={appOrder.length}
+        itemCount={appOrder.length + enabledAcpHarnesses.length}
         title={t(computersMessages.aiApps)}
       >
         <HarnessRailItems
+          acpHarnesses={enabledAcpHarnesses}
+          activeAcpHarnessIds={activeAcpHarnessIds}
           activeReadyApp={activeReadyApp}
-          cliInstallAvailable={cliInstallAvailable}
-          computer={computer}
-          onSetUp={(app) => openSetup(app)}
-          online={online}
-        />
-      </HorizontalRailSection>
-
-      {computer.acp_harnesses && computer.acp_harnesses.length > 0 ? (
-        <AcpHarnessesSection
-          canConfigure={Boolean(
+          canConfigureAcp={Boolean(
             online && viewerIsOwner && onConfigureAcpHarness,
           )}
-          harnesses={computer.acp_harnesses}
-          onSelect={(harness) => setAcpHarnessId(harness.id)}
+          cliInstallAvailable={cliInstallAvailable}
+          computer={computer}
+          onConfigureAcp={(harness) => setAcpHarnessId(harness.id)}
+          onSetUp={(app) => openSetup(app)}
           online={online}
-          viewerIsOwner={viewerIsOwner}
+          primaryAcpHarnessId={primaryAcpHarness?.id}
         />
-      ) : null}
+      </HorizontalRailSection>
 
       {localModelsHref ? (
         <Section title={t(computersMessages.systemSection)}>
@@ -617,6 +655,7 @@ function ComputerSummary({
   onConnect,
   onSetUp,
   onUpdate,
+  primaryAcpHarness,
   readiness,
 }: {
   browserChip?: ReactNode;
@@ -627,9 +666,22 @@ function ComputerSummary({
   onConnect?: () => void;
   onSetUp: (app: TeamHubLocalRuntimeType, choosable?: boolean) => void;
   onUpdate?: () => void;
+  primaryAcpHarness?: TeamHubLocalComputerAcpHarness;
   readiness: ComputerReadiness;
 }) {
   const t = useT();
+  const appLabelFor = (app: TeamHubLocalRuntimeType) =>
+    app === "acp" && primaryAcpHarness ? primaryAcpHarness.name : appNames[app];
+  const appIconFor = (app: TeamHubLocalRuntimeType, active: boolean) =>
+    app === "acp" && primaryAcpHarness ? (
+      <AcpPluginLogo
+        active={active}
+        iconSvg={primaryAcpHarness.icon_svg}
+        size={14}
+      />
+    ) : (
+      <AppBrandIcon active={active} app={app} size={14} />
+    );
   const metadata = [
     platformLabel(computer.platform),
     computer.daemon_version
@@ -659,7 +711,7 @@ function ComputerSummary({
         size="compact"
         tone="primary"
       >
-        {t(computersMessages.signInToApp, { app: appNames[readiness.app] })}
+        {t(computersMessages.signInToApp, { app: appLabelFor(readiness.app) })}
       </Button>
     ) : readiness.kind === "updateApp" ? (
       <Button
@@ -667,7 +719,7 @@ function ComputerSummary({
         size="compact"
         tone="primary"
       >
-        {t(computersMessages.updateApp, { app: appNames[readiness.app] })}
+        {t(computersMessages.updateApp, { app: appLabelFor(readiness.app) })}
       </Button>
     ) : readiness.kind === "check" ? (
       <RuntimeCheckCard
@@ -762,22 +814,20 @@ function ComputerSummary({
           {readiness.kind === "ready" ? (
             <ProgressChip
               hint={t(computersMessages.agentsUseApp, {
-                app: appNames[readiness.app],
+                app: appLabelFor(readiness.app),
               })}
-              label={appNames[readiness.app]}
-              leading={<AppBrandIcon active app={readiness.app} size={14} />}
+              label={appLabelFor(readiness.app)}
+              leading={appIconFor(readiness.app, true)}
               state="done"
             />
           ) : readiness.kind === "signIn" ? (
             <ProgressChip
               attentionIcon={Key01Icon}
               hint={t(computersMessages.appSignedOut, {
-                app: appNames[readiness.app],
+                app: appLabelFor(readiness.app),
               })}
               label={t(computersMessages.signIn)}
-              leading={
-                <AppBrandIcon active={false} app={readiness.app} size={14} />
-              }
+              leading={appIconFor(readiness.app, false)}
               onClick={() => onSetUp(readiness.app)}
               state="attention"
             />
@@ -785,12 +835,10 @@ function ComputerSummary({
             <ProgressChip
               attentionIcon={RefreshIcon}
               hint={t(computersMessages.appTooOld, {
-                app: appNames[readiness.app],
+                app: appLabelFor(readiness.app),
               })}
               label={t(computersMessages.update)}
-              leading={
-                <AppBrandIcon active={false} app={readiness.app} size={14} />
-              }
+              leading={appIconFor(readiness.app, false)}
               onClick={() => onSetUp(readiness.app)}
               state="attention"
             />
@@ -798,10 +846,8 @@ function ComputerSummary({
             <ProgressChip
               attentionIcon={Search01Icon}
               hint={runtimeMessage(computer, readiness.app, t)}
-              label={appNames[readiness.app]}
-              leading={
-                <AppBrandIcon active={false} app={readiness.app} size={14} />
-              }
+              label={appLabelFor(readiness.app)}
+              leading={appIconFor(readiness.app, false)}
               onClick={() => onSetUp(readiness.app)}
               state="attention"
             />
@@ -985,17 +1031,27 @@ function OfflineSteps({
 }
 
 function HarnessRailItems({
+  acpHarnesses,
+  activeAcpHarnessIds,
   activeReadyApp,
+  canConfigureAcp,
   cliInstallAvailable,
   computer,
+  onConfigureAcp,
   onSetUp,
   online,
+  primaryAcpHarnessId,
 }: {
+  acpHarnesses: readonly TeamHubLocalComputerAcpHarness[];
+  activeAcpHarnessIds: ReadonlySet<string>;
   activeReadyApp?: TeamHubLocalRuntimeType;
+  canConfigureAcp: boolean;
   cliInstallAvailable: boolean;
   computer: LocalComputer;
+  onConfigureAcp: (harness: TeamHubLocalComputerAcpHarness) => void;
   onSetUp: (app: TeamHubLocalRuntimeType) => void;
   online: boolean;
+  primaryAcpHarnessId?: string;
 }) {
   const ordered = [...appOrder].sort((left, right) => {
     const rank = (app: TeamHubLocalRuntimeType) => {
@@ -1021,7 +1077,165 @@ function HarnessRailItems({
           online={online}
         />
       ))}
+      {acpHarnesses.map((harness) => (
+        <AcpPluginHarnessTile
+          active={
+            activeAcpHarnessIds.has(harness.id) ||
+            (activeReadyApp === "acp" && primaryAcpHarnessId === harness.id)
+          }
+          canConfigure={canConfigureAcp}
+          harness={harness}
+          key={`acp:${harness.id}`}
+          onConfigure={() => onConfigureAcp(harness)}
+          online={online}
+        />
+      ))}
     </>
+  );
+}
+
+function AcpPluginHarnessTile({
+  active,
+  canConfigure,
+  harness,
+  onConfigure,
+  online,
+}: {
+  active: boolean;
+  canConfigure: boolean;
+  harness: TeamHubLocalComputerAcpHarness;
+  onConfigure: () => void;
+  online: boolean;
+}) {
+  const t = useT();
+  const installed = harness.installed;
+  const isReady = installed && harness.status === "ready";
+  const needsKey = installed && harness.status === "authentication_required";
+  const needsAction = installed && online && !isReady;
+  const hint =
+    [
+      harness.name,
+      harness.version ? `v${harness.version.replace(/^v/iu, "")}` : null,
+    ]
+      .filter(Boolean)
+      .join(" ") + (harness.description ? ` · ${harness.description}` : "");
+
+  const topRight = !installed ? (
+    online && canConfigure ? (
+      <Button onClick={onConfigure} size="compact" tone="subtle">
+        {t(computersMessages.add)}
+      </Button>
+    ) : null
+  ) : !online ? null : isReady ? (
+    active ? (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2 py-0.5 text-[11px] font-medium text-app-success">
+        <StatusDot tone="success" />
+        {t(computersMessages.inUse)}
+      </span>
+    ) : (
+      <span className="text-[11px] font-medium text-app-success/85">
+        {t(onlineAppStates.ready)}
+      </span>
+    )
+  ) : needsKey && canConfigure ? (
+    <Button onClick={onConfigure} size="compact" tone="primary">
+      {t(computersMessages.signIn)}
+    </Button>
+  ) : canConfigure ? (
+    <Button onClick={onConfigure} size="compact" tone="subtle">
+      {t(computersMessages.acpConfigure)}
+    </Button>
+  ) : null;
+
+  const subline =
+    installed && !online ? (
+      <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+        {t(
+          offlineAppStates[
+            harness.status === "not_installed" ? "unknown" : harness.status
+          ],
+        )}
+      </span>
+    ) : needsAction ? (
+      <span className="mt-0.5 block truncate text-[11px] text-app-warning">
+        {t(
+          needsKey
+            ? computersMessages.acpApiKeyRequired
+            : computersMessages.couldNotCheck,
+        )}
+      </span>
+    ) : null;
+
+  const tileClasses = cn(
+    "flex w-[158px] flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 text-left transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
+    !installed
+      ? "bg-muted/45 hover:bg-muted/75"
+      : needsAction
+        ? "bg-[var(--app-status-warning-surface)]/55"
+        : active && online
+          ? "bg-card shadow-sm"
+          : "bg-card shadow-outline hover:shadow-sm",
+  );
+
+  const inner = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center",
+            installed && !online && "opacity-50 grayscale",
+          )}
+        >
+          <AcpPluginLogo
+            active={installed && online && isReady}
+            iconSvg={harness.icon_svg}
+            size={20}
+          />
+        </span>
+        {topRight ? <span className="shrink-0">{topRight}</span> : null}
+      </div>
+      <div className="min-w-0">
+        <span
+          className={cn(
+            "block truncate text-[13px] font-medium leading-tight",
+            installed && !online
+              ? "text-muted-foreground"
+              : installed
+                ? "text-foreground"
+                : "text-foreground/80",
+          )}
+        >
+          {harness.name}
+        </span>
+        {subline}
+      </div>
+    </>
+  );
+
+  return (
+    <Hint
+      align="start"
+      className="shrink-0"
+      floating
+      placement="top"
+      text={hint}
+    >
+      {isReady && canConfigure ? (
+        <button
+          aria-label={`${t(computersMessages.acpConfigure)} ${harness.name}`}
+          className={cn(
+            tileClasses,
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          )}
+          onClick={onConfigure}
+          type="button"
+        >
+          {inner}
+        </button>
+      ) : (
+        <div className={tileClasses}>{inner}</div>
+      )}
+    </Hint>
   );
 }
 
@@ -1458,90 +1672,5 @@ function SelectedAcpHarnessDialog({
       onClose={onClose}
       onSave={(body) => onConfigureAcpHarness(harness.id, body)}
     />
-  );
-}
-
-function AcpHarnessesSection({
-  canConfigure,
-  harnesses,
-  onSelect,
-  online,
-  viewerIsOwner,
-}: {
-  canConfigure: boolean;
-  harnesses: readonly TeamHubLocalComputerAcpHarness[];
-  onSelect: (harness: TeamHubLocalComputerAcpHarness) => void;
-  online: boolean;
-  viewerIsOwner: boolean;
-}) {
-  const t = useT();
-  return (
-    <Section title={t(computersMessages.acpHarnesses)}>
-      <div className="divide-y divide-border/60 overflow-hidden rounded-2xl bg-card shadow-outline">
-        {harnesses.map((harness) => {
-          const isReady =
-            harness.enabled && harness.installed && harness.status === "ready";
-          const needsKey =
-            harness.enabled &&
-            harness.installed &&
-            harness.status === "authentication_required";
-          const subtitle = !harness.enabled
-            ? t(computersMessages.acpDisabled)
-            : !harness.installed
-              ? t(computersMessages.notInstalled)
-              : isReady
-                ? harness.models.length > 0
-                  ? t(computersMessages.acpReadyModels, {
-                      count: harness.models.length,
-                    })
-                  : t(computersMessages.ready)
-                : needsKey
-                  ? t(computersMessages.acpApiKeyRequired)
-                  : harness.message || t(computersMessages.couldNotCheck);
-          const action = canConfigure ? (
-            <Button
-              onClick={() => onSelect(harness)}
-              size="compact"
-              tone={needsKey ? "primary" : "subtle"}
-            >
-              {t(
-                !harness.installed
-                  ? computersMessages.add
-                  : needsKey
-                    ? computersMessages.acpSetApiKey
-                    : computersMessages.acpConfigure,
-              )}
-            </Button>
-          ) : online && !viewerIsOwner ? (
-            <span className="text-xs text-muted-foreground">
-              {t(computersMessages.acpOwnerOnly)}
-            </span>
-          ) : null;
-
-          return (
-            <ComputerRow
-              action={action}
-              hint={harness.description}
-              key={harness.id}
-              mark={
-                <RowMark tone="card">
-                  <AppBrandIcon
-                    active={online && isReady}
-                    app="acp"
-                    size={16}
-                  />
-                </RowMark>
-              }
-              subtitle={subtitle}
-              title={
-                harness.source === "local"
-                  ? `${harness.name} · ${t(computersMessages.acpSourceLocal)}`
-                  : harness.name
-              }
-            />
-          );
-        })}
-      </div>
-    </Section>
   );
 }

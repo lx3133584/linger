@@ -20,6 +20,7 @@ export type TeamHubAnotherMe = components["schemas"]["AnotherMe"];
 export type TeamHubPocketNote = components["schemas"]["PocketNote"];
 export type TeamHubPocketNotePage = components["schemas"]["PocketNotePage"];
 export type TeamHubLocalRuntimeType = components["schemas"]["LocalRuntimeType"];
+export type TeamHubLocalComputer = components["schemas"]["LocalComputer"];
 export type TeamHubLocalComputerPage =
   components["schemas"]["LocalComputerPage"];
 export type TeamHubLocalComputerAcpHarness =

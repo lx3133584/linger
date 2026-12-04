@@ -8,6 +8,11 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  AcpPluginLogo,
+  resolveAgentAcpHarness,
+  stripHarnessPrefixFromModelLabel,
+} from "@/features/local-computer/acp-harness-brand";
+import {
   appNames,
   runtimeStatusLabels,
 } from "@/features/local-computer/computer-readiness";
@@ -103,6 +108,20 @@ export function EditAgentRuntimeDialog({
   const selection = useAgentMoveTarget(registration, computers.data?.items);
   const { computer, grant, localReady, model, moving, runtime, target } =
     selection;
+  const enabledAcpHarnesses = (computer?.acp_harnesses ?? []).filter(
+    (item) => item.enabled,
+  );
+  const activeAcpHarness =
+    selection.runtimeType === "acp"
+      ? (resolveAgentAcpHarness(computer, "acp", model) ??
+        enabledAcpHarnesses[0])
+      : undefined;
+  const filteredModelOptions =
+    selection.runtimeType === "acp" && activeAcpHarness
+      ? selection.modelOptions.filter((item) =>
+          item.id.startsWith(`${activeAcpHarness.id}/`),
+        )
+      : selection.modelOptions;
   const modelIsAvailable = Boolean(selection.selectedModel);
   const piAuthRequiredOnComputer = Boolean(
     computer?.runtimes.some(
@@ -244,42 +263,94 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.runtimeLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.runtime)}
-            onValueChange={(value) =>
-              selection.selectRuntime(value as TeamHubLocalRuntimeType)
-            }
+            onValueChange={(value) => {
+              if (value.startsWith("acp:")) {
+                const nextHarnessId = value.slice(4);
+                const nextHarness = enabledAcpHarnesses.find(
+                  (item) => item.id === nextHarnessId,
+                );
+                selection.selectRuntime("acp");
+                if (nextHarness?.models[0]?.id) {
+                  selection.selectModel(nextHarness.models[0].id);
+                }
+                return;
+              }
+              selection.selectRuntime(value as TeamHubLocalRuntimeType);
+            }}
             placeholder={t(agentRuntimeMessages.chooseRuntime)}
-            value={selection.runtimeType}
+            value={
+              selection.runtimeType === "acp" && activeAcpHarness
+                ? `acp:${activeAcpHarness.id}`
+                : selection.runtimeType
+            }
           >
-            {(computer?.runtimes ?? []).map((item) => (
-              <SelectItem
-                key={item.type}
-                triggerLabel={
+            {(computer?.runtimes ?? []).flatMap((item) => {
+              if (item.type === "acp") {
+                if (enabledAcpHarnesses.length > 0) {
+                  return enabledAcpHarnesses.map((harness) => (
+                    <SelectItem
+                      key={`acp:${harness.id}`}
+                      triggerLabel={
+                        <ChoiceLabel
+                          leading={<AcpPluginLogo iconSvg={harness.icon_svg} />}
+                          name={harness.name}
+                        />
+                      }
+                      value={`acp:${harness.id}`}
+                    >
+                      <ChoiceLabel
+                        leading={<AcpPluginLogo iconSvg={harness.icon_svg} />}
+                        name={harness.name}
+                        status={
+                          <>
+                            <StatusDot
+                              tone={harness.status === "ready" ? "ok" : "warn"}
+                            />
+                            {t(runtimeStatusLabels[harness.status])}
+                          </>
+                        }
+                      />
+                    </SelectItem>
+                  ));
+                }
+                if (
+                  item.status === "not_installed" &&
+                  selection.runtimeType !== "acp"
+                ) {
+                  return [];
+                }
+              }
+              return [
+                <SelectItem
+                  key={item.type}
+                  triggerLabel={
+                    <ChoiceLabel
+                      leading={<RuntimeLogo type={item.type} />}
+                      name={runtimeLabels[item.type]}
+                    />
+                  }
+                  value={item.type}
+                >
                   <ChoiceLabel
                     leading={<RuntimeLogo type={item.type} />}
                     name={runtimeLabels[item.type]}
+                    status={
+                      <>
+                        <StatusDot
+                          tone={item.status === "ready" ? "ok" : "warn"}
+                        />
+                        {t(
+                          item.type === "pi" &&
+                            item.status === "authentication_required"
+                            ? piAuthRequiredStatusMessage(piModelsState)
+                            : runtimeStatusLabels[item.status],
+                        )}
+                      </>
+                    }
                   />
-                }
-                value={item.type}
-              >
-                <ChoiceLabel
-                  leading={<RuntimeLogo type={item.type} />}
-                  name={runtimeLabels[item.type]}
-                  status={
-                    <>
-                      <StatusDot
-                        tone={item.status === "ready" ? "ok" : "warn"}
-                      />
-                      {t(
-                        item.type === "pi" &&
-                          item.status === "authentication_required"
-                          ? piAuthRequiredStatusMessage(piModelsState)
-                          : runtimeStatusLabels[item.status],
-                      )}
-                    </>
-                  }
-                />
-              </SelectItem>
-            ))}
+                </SelectItem>,
+              ];
+            })}
           </SettingSelect>
           <SettingSelect
             aria-label={t(agentRuntimeMessages.modelLabel)}
@@ -300,14 +371,20 @@ export function EditAgentRuntimeDialog({
                     })}
               </SelectItem>
             ) : null}
-            {selection.modelOptions.map((item) => {
+            {filteredModelOptions.map((item) => {
+              const displayLabel = activeAcpHarness
+                ? stripHarnessPrefixFromModelLabel(
+                    item.label,
+                    activeAcpHarness.name,
+                  )
+                : item.label;
               const localModel = localPiModels?.get(
                 normalizeLocalPiModel(item.id),
               );
               return (
                 <SelectItem key={item.id} value={item.id}>
                   <LocalPiModelChoice
-                    label={item.label}
+                    label={displayLabel}
                     localModel={localModel}
                     showStandardEngine={showStandardEngine}
                   />

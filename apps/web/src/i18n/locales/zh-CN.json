@@ -36,6 +36,7 @@
     "account": "账号",
     "computers": "电脑",
     "models": "模型",
+    "plugins": "插件",
     "phones": "手机",
     "voice": "语音",
     "language": "语言",
@@ -4389,5 +4390,35 @@
   "voiceSpeechSwitch": {
     "switchToLocalModel": "切换到本地语音模型",
     "switchToLocal": "切换到本地语音"
+  },
+  "plugins": {
+    "title": "插件",
+    "importPlugin": "导入插件",
+    "importingPlugin": "正在导入…",
+    "computerLabel": "电脑",
+    "installedSection": "已安装",
+    "emptyTitle": "尚未安装任何插件",
+    "emptyDescription": "在 Linger 桌面端导入插件 .zip 压缩包，即可为这台电脑添加本地 ACP Harness。",
+    "desktopOnlyHint": "请在 {computer} 上打开 Linger 桌面端以导入本地 .zip 插件包。",
+    "offlineHint": "{computer} 当前已离线，连接后即可导入、配置或启停本地插件。",
+    "noComputersTitle": "请先连接一台电脑",
+    "noComputersDescription": "本地 ACP 插件运行在你的电脑上。请前往「设置 › 电脑」连接电脑后再管理插件。",
+    "openComputers": "前往电脑设置",
+    "acpHarnessBadge": "ACP Harness",
+    "statusEnabled": "已启用",
+    "statusDisabled": "已停用",
+    "statusApiKeyRequired": "需要 API 密钥",
+    "statusNotInstalled": "未安装 CLI",
+    "statusNeedsAttention": "需要处理",
+    "modelsLine": "模型：{models}",
+    "installCommandLine": "安装命令：{command}",
+    "configureButton": "配置",
+    "uninstallAria": "卸载 {name}",
+    "enableAria": "启用 {name}",
+    "localExecutionSection": "本地插件执行策略",
+    "allowUnverifiedTitle": "允许运行未认证的本地插件",
+    "allowUnverifiedDescription": "允许社区插件在你的电脑上启动本地 ACP 运行时或 stdio MCP 服务。",
+    "allowUnverifiedActiveNote": "已启用的本地插件可以在你的电脑上运行子进程。",
+    "importFailedFallback": "无法导入插件包。"
   }
 }
