@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -16,14 +18,18 @@ import { isRecord } from "@linger/service-kit";
 import type { DesktopPluginImportResult } from "../shared/api.js";
 import type { Logger } from "./log.js";
 
-const MAX_ZIP_BYTES = 2 * 1024 * 1024;
-const MAX_ZIP_ENTRIES = 32;
-const MAX_ENTRY_BYTES = 1024 * 1024;
-const MAX_TOTAL_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
+const MAX_ZIP_BYTES = 16 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 64;
+const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_UNCOMPRESSED_BYTES = 24 * 1024 * 1024;
 const MAX_ICON_SVG_BYTES = 16 * 1024;
+const NPM_INSTALL_TIMEOUT_MS = 180_000;
 
 const HARNESS_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
 const ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
+const BIN_FILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+const NPM_PACKAGE_SPEC_PATTERN =
+  /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-zA-Z0-9.+_-]{1,64})?$/u;
 
 const RESERVED_IDS = new Set([
   "codex",
@@ -96,11 +102,23 @@ export interface NormalizedPluginManifest {
   readonly description?: string;
   readonly command: string;
   readonly args?: readonly string[];
+  readonly npm_package?: string;
   readonly install_hint?: string;
   readonly docs_url?: string;
   readonly default_enabled?: boolean;
   readonly allowed_env?: readonly PluginEnvKeyManifest[];
 }
+
+export interface PluginNpmInstallContext {
+  readonly harnessId: string;
+  readonly npmPackage: string;
+  readonly command: string;
+  readonly pluginDir: string;
+}
+
+export type PluginNpmPackageInstaller = (
+  context: PluginNpmInstallContext,
+) => Promise<void>;
 
 export interface LocalPluginImporterHost {
   importZip(): Promise<DesktopPluginImportResult>;
@@ -110,6 +128,7 @@ export interface LocalPluginImporterOptions {
   readonly pickZipFile: () => Promise<string | undefined>;
   readonly harnessesDir: string;
   readonly protect?: (directories: readonly string[]) => Promise<void>;
+  readonly installNpmPackage?: PluginNpmPackageInstaller;
   readonly log?: Logger;
 }
 
@@ -160,7 +179,9 @@ export function sanitizePluginIconSvg(
 
 export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
   if (archive.length < 22 || archive.length > MAX_ZIP_BYTES) {
-    throw new Error("Plugin archive is empty or exceeds the 2 MiB size limit.");
+    throw new Error(
+      "Plugin archive is empty or exceeds the 16 MiB size limit.",
+    );
   }
   const minEocdOffset = Math.max(0, archive.length - 65_557);
   let eocdOffset = -1;
@@ -378,6 +399,7 @@ function parseLegacyLingerPluginYaml(
         "DeepSeek coding agent harness (dsh) over Agent Client Protocol.",
       command: "dsh",
       args: ["--profile", "acp"],
+      npm_package: "@deepseek-ai/dsh",
       install_hint: "npm install -g @deepseek-ai/dsh",
       docs_url:
         topScalars.get("homepage") || "https://platform.deepseek.com/api_keys",
@@ -467,6 +489,29 @@ export function normalizePluginBundleEntries(
   ) {
     throw new Error(
       'Curated plugin id "dsh" must use command "dsh" with args ["--profile", "acp"].',
+    );
+  }
+
+  let npmPackage: string | undefined;
+  if (
+    typeof rawManifest.npm_package === "string" &&
+    rawManifest.npm_package.trim()
+  ) {
+    const candidate = rawManifest.npm_package.trim();
+    if (!NPM_PACKAGE_SPEC_PATTERN.test(candidate)) {
+      throw new Error("Plugin npm_package must be a valid npm package name.");
+    }
+    npmPackage = candidate;
+  } else if (id === "dsh") {
+    npmPackage = "@deepseek-ai/dsh";
+  }
+  if (
+    id === "dsh" &&
+    npmPackage !== "@deepseek-ai/dsh" &&
+    !npmPackage?.startsWith("@deepseek-ai/dsh@")
+  ) {
+    throw new Error(
+      'Curated plugin id "dsh" must use npm_package "@deepseek-ai/dsh".',
     );
   }
 
@@ -566,6 +611,7 @@ export function normalizePluginBundleEntries(
     ...(description ? { description } : {}),
     command,
     ...(args && args.length > 0 ? { args } : {}),
+    ...(npmPackage ? { npm_package: npmPackage } : {}),
     ...(installHint ? { install_hint: installHint } : {}),
     ...(docsUrl ? { docs_url: docsUrl } : {}),
     default_enabled:
@@ -576,14 +622,294 @@ export function normalizePluginBundleEntries(
   };
 }
 
+function hasLocalPluginBinary(pluginDir: string, command: string): boolean {
+  if (path.isAbsolute(command)) {
+    return existsSync(command);
+  }
+  const candidates =
+    process.platform === "win32"
+      ? [
+          path.join(pluginDir, "bin", `${command}.exe`),
+          path.join(pluginDir, "bin", `${command}.cmd`),
+          path.join(pluginDir, "bin", command),
+          path.join(
+            pluginDir,
+            "runtime",
+            "node_modules",
+            ".bin",
+            `${command}.cmd`,
+          ),
+          path.join(
+            pluginDir,
+            "runtime",
+            "node_modules",
+            ".bin",
+            `${command}.exe`,
+          ),
+          path.join(pluginDir, "runtime", "node_modules", ".bin", command),
+        ]
+      : [
+          path.join(pluginDir, "bin", command),
+          path.join(pluginDir, "runtime", "node_modules", ".bin", command),
+        ];
+  return candidates.some((candidate) => existsSync(candidate));
+}
+
+function findCommandOnPath(
+  command: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (path.isAbsolute(command)) {
+    return existsSync(command) ? command : undefined;
+  }
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const dirs = rawPath.split(path.delimiter).filter((dir) => dir.length > 0);
+  if (process.platform !== "win32") {
+    for (const extra of ["/opt/homebrew/bin", "/usr/local/bin"]) {
+      if (!dirs.includes(extra) && existsSync(extra)) {
+        dirs.push(extra);
+      }
+    }
+  }
+  const exts =
+    process.platform === "win32" ? [".cmd", ".exe", ".bat", ""] : [""];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = path.join(dir, `${command}${ext}`);
+      if (existsSync(full)) {
+        return full;
+      }
+    }
+  }
+  return undefined;
+}
+
+async function readAllowUnverifiedFlag(
+  stateFilePath: string | undefined,
+): Promise<boolean> {
+  if (!stateFilePath) return false;
+  try {
+    const raw = JSON.parse(await readFile(stateFilePath, "utf8")) as unknown;
+    return isRecord(raw) && raw.allow_unverified === true;
+  } catch {
+    return false;
+  }
+}
+
+function runPackageManagerCommand(
+  program: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<{ readonly ok: boolean; readonly stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(program, [...args], {
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+      shell: process.platform === "win32" && program.endsWith(".cmd"),
+      windowsHide: true,
+    });
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+    const finish = (ok: boolean, reason?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const stderrText =
+        reason ?? Buffer.concat(stderrChunks).toString("utf8").trim();
+      resolve({ ok, stderr: stderrText.slice(-600) });
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(false, "Package installation timed out.");
+    }, NPM_INSTALL_TIMEOUT_MS);
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrChunks.length < 32) {
+        stderrChunks.push(chunk);
+      }
+    });
+    child.once("error", (err) => finish(false, err.message));
+    child.once("close", (code) => finish(code === 0));
+  });
+}
+
+export function createDefaultNpmPackageProvisioner(options: {
+  readonly resolveEnv: () =>
+    | Promise<Readonly<Record<string, string | undefined>>>
+    | Readonly<Record<string, string | undefined>>;
+  readonly stateFilePath?: string;
+  readonly log?: Logger;
+}): PluginNpmPackageInstaller {
+  return async ({ harnessId, npmPackage, command, pluginDir }) => {
+    if (hasLocalPluginBinary(pluginDir, command)) {
+      return;
+    }
+    const rawEnv = await options.resolveEnv();
+    if (findCommandOnPath(command, rawEnv)) {
+      return;
+    }
+
+    const allowScripts =
+      harnessId === "dsh"
+        ? true
+        : await readAllowUnverifiedFlag(options.stateFilePath);
+
+    const childEnv: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(rawEnv)) {
+      if (typeof value !== "string") continue;
+      const lower = key.toLowerCase();
+      if (
+        lower === "electron_run_as_node" ||
+        lower === "node_options" ||
+        lower === "node_path" ||
+        lower.startsWith("npm_config_")
+      ) {
+        continue;
+      }
+      childEnv[key] = value;
+    }
+    if (process.platform !== "win32") {
+      const pathParts = (childEnv.PATH ?? "")
+        .split(path.delimiter)
+        .filter(Boolean);
+      for (const extra of ["/opt/homebrew/bin", "/usr/local/bin"]) {
+        if (!pathParts.includes(extra) && existsSync(extra)) {
+          pathParts.push(extra);
+        }
+      }
+      childEnv.PATH = pathParts.join(path.delimiter);
+    }
+
+    const stageDir = path.join(pluginDir, `.runtime.${randomUUID()}.tmp`);
+    await mkdir(stageDir, { recursive: true, mode: 0o700 });
+    try {
+      const pkgManifest = {
+        name: "linger-plugin-runtime",
+        private: true,
+        ...(harnessId === "dsh" && allowScripts
+          ? {
+              pnpm: {
+                onlyBuiltDependencies: [
+                  "@deepseek-ai/dsh-subprocess-local",
+                  "koffi",
+                  "node-pty",
+                  "protobufjs",
+                ],
+              },
+            }
+          : {}),
+      };
+      await writeFile(
+        path.join(stageDir, "package.json"),
+        `${JSON.stringify(pkgManifest, null, 2)}\n`,
+        { encoding: "utf8", mode: 0o600 },
+      );
+      if (harnessId === "dsh" && allowScripts) {
+        const workspaceYaml = [
+          "allowBuilds:",
+          "  '@deepseek-ai/dsh-subprocess-local': true",
+          "  koffi: true",
+          "  node-pty: true",
+          "  protobufjs: true",
+          "",
+        ].join("\n");
+        await writeFile(
+          path.join(stageDir, "pnpm-workspace.yaml"),
+          workspaceYaml,
+          { encoding: "utf8", mode: 0o600 },
+        );
+      }
+
+      let installed = false;
+      let lastError = "";
+
+      const pnpmBin = findCommandOnPath("pnpm", childEnv);
+      if (pnpmBin) {
+        const pnpmArgs = [
+          "add",
+          "--prefer-offline",
+          "--dir",
+          stageDir,
+          ...(allowScripts ? [] : ["--ignore-scripts"]),
+          npmPackage,
+        ];
+        const res = await runPackageManagerCommand(pnpmBin, pnpmArgs, childEnv);
+        if (res.ok) {
+          installed = true;
+        } else {
+          lastError = res.stderr;
+          await rm(path.join(stageDir, "node_modules"), {
+            recursive: true,
+            force: true,
+          }).catch(() => undefined);
+        }
+      }
+
+      if (!installed) {
+        const npmBin = findCommandOnPath("npm", childEnv);
+        if (!npmBin) {
+          throw new Error(
+            `Node.js/npm was not found on PATH to install ${npmPackage}.`,
+          );
+        }
+        const npmArgs = [
+          "install",
+          "--prefix",
+          stageDir,
+          "--no-audit",
+          "--no-fund",
+          "--loglevel=error",
+          ...(allowScripts ? [] : ["--ignore-scripts"]),
+          npmPackage,
+        ];
+        const res = await runPackageManagerCommand(npmBin, npmArgs, childEnv);
+        if (!res.ok) {
+          throw new Error(
+            res.stderr || `Failed to install ${npmPackage} with npm.`,
+          );
+        }
+      }
+
+      const binDir = path.join(stageDir, "node_modules", ".bin");
+      const expectedBins =
+        process.platform === "win32"
+          ? [
+              path.join(binDir, `${command}.cmd`),
+              path.join(binDir, `${command}.exe`),
+              path.join(binDir, command),
+            ]
+          : [path.join(binDir, command)];
+      if (!expectedBins.some((candidate) => existsSync(candidate))) {
+        throw new Error(
+          lastError ||
+            `Package ${npmPackage} did not provide executable "${command}".`,
+        );
+      }
+
+      const targetRuntimeDir = path.join(pluginDir, "runtime");
+      await rm(targetRuntimeDir, { recursive: true, force: true });
+      await rename(stageDir, targetRuntimeDir);
+      options.log?.info("local_plugin.runtime_provisioned", {
+        harness_id: harnessId,
+        npm_package: npmPackage,
+      });
+    } catch (error) {
+      await rm(stageDir, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+      throw error;
+    }
+  };
+}
+
 export async function importPluginZipArchive(
   zipFilePath: string,
   harnessesDir: string,
   protect?: (directories: readonly string[]) => Promise<void>,
+  installNpmPackage?: PluginNpmPackageInstaller,
 ): Promise<{ readonly harnessId: string; readonly name: string }> {
   const fileStat = await lstat(zipFilePath);
   if (!fileStat.isFile() || fileStat.size > MAX_ZIP_BYTES) {
-    throw new Error("Plugin archive must be a regular file up to 2 MiB.");
+    throw new Error("Plugin archive must be a regular file up to 16 MiB.");
   }
   const archive = await readFile(zipFilePath);
   const entries = readPluginZipEntries(archive);
@@ -603,10 +929,48 @@ export async function importPluginZipArchive(
     await chmod(pluginDir, 0o700);
   }
 
+  const bundledBins: Array<{ readonly name: string; readonly data: Buffer }> =
+    [];
+  for (const [entryKey, content] of entries) {
+    if (!entryKey.startsWith("bin/")) continue;
+    const subName = entryKey.slice(4);
+    if (!BIN_FILE_NAME_PATTERN.test(subName)) {
+      throw new Error(`Invalid bundled binary filename "${subName}".`);
+    }
+    bundledBins.push({ name: subName, data: content });
+  }
+  if (bundledBins.length > 0) {
+    const binDir = path.join(pluginDir, "bin");
+    await mkdir(binDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      await chmod(binDir, 0o700);
+    }
+    for (const binEntry of bundledBins) {
+      const targetBin = path.join(binDir, binEntry.name);
+      await writeFile(targetBin, binEntry.data, { mode: 0o700 });
+      if (process.platform !== "win32") {
+        await chmod(targetBin, 0o700);
+      }
+    }
+  }
+
   const manifestPath = path.join(pluginDir, "manifest.json");
+  const hadManifest = existsSync(manifestPath);
   const tempPath = path.join(pluginDir, `.manifest.${randomUUID()}.json.tmp`);
   const payload = `${JSON.stringify(manifest, null, 2)}\n`;
   try {
+    if (
+      manifest.npm_package &&
+      installNpmPackage &&
+      !hasLocalPluginBinary(pluginDir, manifest.command)
+    ) {
+      await installNpmPackage({
+        harnessId: manifest.id,
+        npmPackage: manifest.npm_package,
+        command: manifest.command,
+        pluginDir,
+      });
+    }
     await writeFile(tempPath, payload, { encoding: "utf8", mode: 0o600 });
     if (process.platform !== "win32") {
       await chmod(tempPath, 0o600);
@@ -620,6 +984,11 @@ export async function importPluginZipArchive(
     }
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => undefined);
+    if (!hadManifest) {
+      await rm(pluginDir, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    }
     throw error;
   }
 
@@ -632,12 +1001,14 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
   readonly #protect:
     | ((directories: readonly string[]) => Promise<void>)
     | undefined;
+  readonly #installNpmPackage: PluginNpmPackageInstaller | undefined;
   readonly #log: Logger | undefined;
 
   constructor(options: LocalPluginImporterOptions) {
     this.#pickZipFile = options.pickZipFile;
     this.#harnessesDir = options.harnessesDir;
     this.#protect = options.protect;
+    this.#installNpmPackage = options.installNpmPackage;
     this.#log = options.log;
   }
 
@@ -651,6 +1022,7 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
         selected,
         this.#harnessesDir,
         this.#protect,
+        this.#installNpmPackage,
       );
       this.#log?.info("local_plugin.imported", {
         harness_id: imported.harnessId,

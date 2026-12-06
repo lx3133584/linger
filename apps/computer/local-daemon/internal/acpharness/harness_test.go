@@ -367,3 +367,110 @@ allowed_env:
 		t.Fatal("ResolveModelExecution succeeded after uninstall")
 	}
 }
+
+func TestManagedPluginRuntimeDirectoryResolution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub used for fake ACP CLI")
+	}
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	harnessesDir := filepath.Join(root, "harnesses")
+	emptyPathDir := filepath.Join(root, "empty-bin")
+	toolsBinDir := filepath.Join(root, "tools-bin")
+	for _, d := range []string{stateDir, harnessesDir, emptyPathDir, toolsBinDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fakeNode := filepath.Join(toolsBinDir, "node")
+	if err := os.WriteFile(fakeNode, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dshDir := filepath.Join(harnessesDir, "dsh")
+	dshBinDir := filepath.Join(dshDir, "runtime", "node_modules", ".bin")
+	if err := os.MkdirAll(dshBinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifestJSON := `{
+  "id": "dsh",
+  "name": "DeepSeek Harness",
+  "plugin_version": "0.2.2",
+  "command": "dsh",
+  "args": ["--profile", "acp"],
+  "npm_package": "@deepseek-ai/dsh@0.2.2-rc.5"
+}`
+	if err := os.WriteFile(filepath.Join(dshDir, "manifest.json"), []byte(manifestJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dshDir, "manifest.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dshScript := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "0.2.2-rc.5"
+  exit 0
+fi
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n'
+      ;;
+    *'"session/new"'*)
+      if [ "$DEEPSEEK_API_KEY" = "sk-dsh-ok" ]; then
+        printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-dsh","configOptions":[{"id":"model","currentValue":"deepseek-chat","options":[{"value":"deepseek-chat","name":"DeepSeek Chat"}]}]}}\n'
+      else
+        printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}\n'
+      fi
+      exit 0
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(filepath.Join(dshBinDir, "dsh"), []byte(dshScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	baseEnv := map[string]string{
+		"HOME":                   root,
+		"PATH":                   emptyPathDir + string(os.PathListSeparator) + "/usr/bin:/bin",
+		"LINGER_TOOLS_NODE_PATH": fakeNode,
+	}
+	mgr := NewManager(Options{
+		StateDirectory:     stateDir,
+		HarnessesDirectory: harnessesDir,
+		TempBase:           root,
+		Environment:        func() map[string]string { return baseEnv },
+	})
+
+	initial := mgr.Discover(t.Context(), baseEnv)
+	if initial.Status != "authentication_required" || len(initial.Harnesses) != 1 || !initial.Harnesses[0].Installed {
+		t.Fatalf("expected managed runtime to be installed & authentication_required, got %+v", initial)
+	}
+
+	enabled := true
+	diag, err := mgr.Configure(t.Context(), ConfigureInput{
+		HarnessID:  "dsh",
+		Enabled:    &enabled,
+		EnvEntries: []wire.AcpHarnessEnvEntry{{Key: "DEEPSEEK_API_KEY", Value: "sk-dsh-ok"}},
+	})
+	if err != nil {
+		t.Fatalf("Configure dsh failed: %v", err)
+	}
+	if diag.Status != "ready" || len(diag.Models) != 1 || diag.Models[0].ID != "dsh/deepseek-chat" {
+		t.Fatalf("unexpected dsh diagnostic: %+v", diag)
+	}
+
+	execSpec, ok := mgr.ResolveModelExecution("dsh/deepseek-chat", baseEnv)
+	if !ok {
+		t.Fatal("ResolveModelExecution(dsh/deepseek-chat) returned false")
+	}
+	if !slices.Contains(filepath.SplitList(execSpec.Environment["PATH"]), toolsBinDir) {
+		t.Fatalf("expected tools node dir %q in PATH, got %q", toolsBinDir, execSpec.Environment["PATH"])
+	}
+}

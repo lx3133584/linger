@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -64,9 +65,10 @@ const (
 )
 
 var (
-	harnessIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	envKeyPattern    = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	reservedIDs      = map[string]bool{
+	harnessIDPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	envKeyPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	npmPackagePattern = regexp.MustCompile(`^(?:@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-zA-Z0-9.+_-]{1,64})?$`)
+	reservedIDs       = map[string]bool{
 		"codex":              true,
 		"claude":             true,
 		"pi":                 true,
@@ -170,6 +172,7 @@ type Spec struct {
 	Source             string                           `json:"-" yaml:"-"`
 	Command            string                           `json:"command" yaml:"command"`
 	Args               []string                         `json:"args,omitempty" yaml:"args,omitempty"`
+	NPMPackage         string                           `json:"npm_package,omitempty" yaml:"npm_package,omitempty"`
 	InstallHint        string                           `json:"install_hint,omitempty" yaml:"install_hint,omitempty"`
 	DocsURL            string                           `json:"docs_url,omitempty" yaml:"docs_url,omitempty"`
 	DefaultEnabled     bool                             `json:"default_enabled,omitempty" yaml:"default_enabled,omitempty"`
@@ -320,6 +323,7 @@ func BuiltinSpecs() []Spec {
 			Source:         "builtin",
 			Command:        "dsh",
 			Args:           []string{"--profile", "acp"},
+			NPMPackage:     "@deepseek-ai/dsh",
 			InstallHint:    "npm install -g @deepseek-ai/dsh",
 			DocsURL:        "https://platform.deepseek.com/api_keys",
 			DefaultEnabled: true,
@@ -524,13 +528,22 @@ func normalizeLocalSpec(spec Spec, builtins map[string]Spec, seen map[string]boo
 	spec.PluginVersion = clipString(strings.TrimSpace(spec.PluginVersion), 64)
 	spec.Description = clipString(strings.TrimSpace(spec.Description), 280)
 	spec.Command = strings.TrimSpace(spec.Command)
+	spec.NPMPackage = strings.TrimSpace(spec.NPMPackage)
 	spec.InstallHint = clipString(strings.TrimSpace(spec.InstallHint), 240)
 	spec.DocsURL = clipString(strings.TrimSpace(spec.DocsURL), 512)
 	if !harnessIDPattern.MatchString(spec.ID) || reservedIDs[spec.ID] || seen[spec.ID] {
 		return Spec{}, false
 	}
+	if spec.NPMPackage != "" && !npmPackagePattern.MatchString(spec.NPMPackage) {
+		return Spec{}, false
+	}
 	if builtin, isBuiltin := builtins[spec.ID]; isBuiltin {
 		if spec.Command != builtin.Command || !slices.Equal(spec.Args, builtin.Args) {
+			return Spec{}, false
+		}
+		if spec.NPMPackage != "" &&
+			spec.NPMPackage != builtin.NPMPackage &&
+			!strings.HasPrefix(spec.NPMPackage, builtin.NPMPackage+"@") {
 			return Spec{}, false
 		}
 		merged := builtin
@@ -545,6 +558,9 @@ func normalizeLocalSpec(spec Spec, builtins map[string]Spec, seen map[string]boo
 		}
 		if spec.Description != "" {
 			merged.Description = spec.Description
+		}
+		if spec.NPMPackage != "" {
+			merged.NPMPackage = spec.NPMPackage
 		}
 		if spec.InstallHint != "" {
 			merged.InstallHint = spec.InstallHint
@@ -800,10 +816,7 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 		rawModel = parsedModel
 	}
 
-	env := maps.Clone(baseEnv)
-	if env == nil {
-		env = map[string]string{}
-	}
+	env := augmentHarnessRuntimeEnv(baseEnv)
 	for k, v := range chosen.env {
 		if !IsForbiddenEnvKey(k) && v != "" {
 			env[k] = v
@@ -1197,7 +1210,7 @@ func (m *Manager) evaluateHarness(
 	}
 	sort.Strings(configuredKeys)
 
-	entryPath, execPath, modUnixNs := findHarnessExecutable(spec.Command, baseEnv)
+	entryPath, execPath, modUnixNs := findHarnessExecutable(spec, m.harnessesDir, baseEnv)
 	installed := execPath != ""
 	allowCopy := allowUnverified
 
@@ -1252,10 +1265,7 @@ func (m *Manager) evaluateHarness(
 		return out
 	}
 
-	mergedEnv := maps.Clone(baseEnv)
-	if mergedEnv == nil {
-		mergedEnv = map[string]string{}
-	}
+	mergedEnv := augmentHarnessRuntimeEnv(baseEnv)
 	for k, v := range filteredEnv {
 		mergedEnv[k] = v
 	}
@@ -1454,8 +1464,68 @@ func probeExecutableVersion(parent context.Context, execPath string, env map[str
 	return clipString(strings.TrimSpace(redact.Text(line)), 120)
 }
 
-func findHarnessExecutable(command string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
-	return provider.ResolveHarnessExecutable(command, env)
+func findHarnessExecutable(spec Spec, harnessesDir string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
+	if entry, resolved, mod := provider.ResolveHarnessExecutable(spec.Command, env); resolved != "" {
+		return entry, resolved, mod
+	}
+	command := strings.TrimSpace(spec.Command)
+	if command == "" || filepath.IsAbs(command) || strings.TrimSpace(harnessesDir) == "" || !filepath.IsAbs(harnessesDir) {
+		return "", "", 0
+	}
+	pluginDir := filepath.Join(harnessesDir, spec.ID)
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		candidates = []string{
+			filepath.Join(pluginDir, "bin", command+".exe"),
+			filepath.Join(pluginDir, "bin", command+".cmd"),
+			filepath.Join(pluginDir, "bin", command),
+			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command+".cmd"),
+			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command+".exe"),
+			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command),
+		}
+	} else {
+		candidates = []string{
+			filepath.Join(pluginDir, "bin", command),
+			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command),
+		}
+	}
+	for _, candidate := range candidates {
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			continue
+		}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		return candidate, resolved, info.ModTime().UnixNano()
+	}
+	return "", "", 0
+}
+
+func augmentHarnessRuntimeEnv(baseEnv map[string]string) map[string]string {
+	env := maps.Clone(baseEnv)
+	if env == nil {
+		env = map[string]string{}
+	}
+	toolsNode := strings.TrimSpace(env["LINGER_TOOLS_NODE_PATH"])
+	if filepath.IsAbs(toolsNode) {
+		if info, err := os.Stat(toolsNode); err == nil && info.Mode().IsRegular() {
+			nodeDir := filepath.Dir(toolsNode)
+			entries := filepath.SplitList(env["PATH"])
+			if !slices.Contains(entries, nodeDir) {
+				if env["PATH"] == "" {
+					env["PATH"] = nodeDir
+				} else {
+					env["PATH"] = env["PATH"] + string(os.PathListSeparator) + nodeDir
+				}
+			}
+		}
+	}
+	return env
 }
 
 func digestEnvForHarness(spec Spec, env map[string]string) string {

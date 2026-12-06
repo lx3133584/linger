@@ -60,7 +60,10 @@ import {
 import { createV2DatabaseBackupHooks } from "./v2-db-backup.js";
 import { createFailedServiceLogReader } from "./v2-service-logs.js";
 import { LocalModelsStorage } from "./local-models-storage.js";
-import { LocalPluginImporter } from "./local-plugins.js";
+import {
+  createDefaultNpmPackageProvisioner,
+  LocalPluginImporter,
+} from "./local-plugins.js";
 import {
   LocalServerModule,
   signInWithLocalIdentity,
@@ -918,6 +921,18 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           return result.canceled ? undefined : result.filePaths[0];
         },
         harnessesDir: path.join(app.getPath("home"), ".linger", "harnesses"),
+        installNpmPackage: createDefaultNpmPackageProvisioner({
+          resolveEnv: async () => ({
+            ...process.env,
+            ...(await loginShell),
+          }),
+          stateFilePath: path.join(
+            daemonDirectory,
+            "state",
+            "acp-harnesses.json",
+          ),
+          log,
+        }),
         ...(process.platform === "win32"
           ? { protect: protectWithDaemon(shellDaemonPath) }
           : {}),

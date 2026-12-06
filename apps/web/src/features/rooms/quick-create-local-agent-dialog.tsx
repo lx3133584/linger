@@ -154,6 +154,14 @@ export function QuickCreateLocalAgentDialog({
         resolveAgentAcpHarness(selectedComputer, "acp", placement.model?.id) ??
         enabledAcpHarnesses[0])
       : undefined;
+  const effectiveSelectedRuntime =
+    selectedRuntime?.type === "acp" && activeAcpHarness
+      ? {
+          ...selectedRuntime,
+          status: activeAcpHarness.status,
+          message: activeAcpHarness.message ?? selectedRuntime.message,
+        }
+      : selectedRuntime;
   const modelOptions =
     selectedRuntime?.type === "acp" && activeAcpHarness
       ? placement.models.filter((item) =>
@@ -198,8 +206,8 @@ export function QuickCreateLocalAgentDialog({
     ? loginComputer?.runtimes.find(
         (runtime) => runtime.status === "authentication_required",
       )
-    : selectedRuntime?.status === "authentication_required"
-      ? selectedRuntime
+    : effectiveSelectedRuntime?.status === "authentication_required"
+      ? effectiveSelectedRuntime
       : undefined;
   const localModels = useQuery({
     ...localModelsQueryOptions(client, tenantId, selectedComputerId),
@@ -237,6 +245,20 @@ export function QuickCreateLocalAgentDialog({
       className="whitespace-nowrap font-medium text-foreground underline underline-offset-2"
       onClick={onClose}
       to={`/t/${encodeURIComponent(tenantId)}/settings/models?computer=${encodeURIComponent(selectedComputerId)}`}
+    >
+      {text}
+    </Link>
+  );
+
+  const pluginsLink = (text: string) => (
+    <Link
+      className="whitespace-nowrap font-medium text-foreground underline underline-offset-2"
+      onClick={onClose}
+      to={
+        selectedComputerId
+          ? `/t/${encodeURIComponent(tenantId)}/settings/plugins?computer=${encodeURIComponent(selectedComputerId)}`
+          : `/t/${encodeURIComponent(tenantId)}/settings/plugins`
+      }
     >
       {text}
     </Link>
@@ -574,15 +596,15 @@ export function QuickCreateLocalAgentDialog({
                 </SettingSelect>
                 {!selectedModel && !loginRuntime ? (
                   selectedComputer &&
-                  selectedRuntime?.status === "incompatible" ? (
+                  effectiveSelectedRuntime?.status === "incompatible" ? (
                     <LocalRuntimeUpdateGuidance
                       computerName={selectedComputer.display_name}
-                      diagnosticMessage={selectedRuntime.message}
+                      diagnosticMessage={effectiveSelectedRuntime.message}
                       platform={selectedComputer.platform}
-                      runtimeType={selectedRuntime.type}
+                      runtimeType={effectiveSelectedRuntime.type}
                     />
                   ) : selectedComputer &&
-                    selectedRuntime?.status === "unknown" ? (
+                    effectiveSelectedRuntime?.status === "unknown" ? (
                     <div
                       className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground"
                       role="status"
@@ -590,29 +612,37 @@ export function QuickCreateLocalAgentDialog({
                       <Spinner size={14} />
                       <span>
                         {t(computerSetupMessages.checkingRuntimeBody, {
-                          app: appNames[selectedRuntime.type],
+                          app:
+                            effectiveSelectedRuntime.type === "acp" &&
+                            activeAcpHarness
+                              ? activeAcpHarness.name
+                              : appNames[effectiveSelectedRuntime.type],
                           computer: selectedComputer.display_name,
                         })}
                       </span>
                     </div>
                   ) : selectedComputer &&
-                    selectedRuntime?.status === "error" ? (
+                    effectiveSelectedRuntime?.status === "error" ? (
                     <div
                       className="rounded-lg border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] p-3 text-xs text-app-body"
                       role="alert"
                     >
                       <p className="font-medium text-foreground">
                         {t(computerSetupMessages.runtimeCheckFailedTitle, {
-                          app: appNames[selectedRuntime.type],
+                          app:
+                            effectiveSelectedRuntime.type === "acp" &&
+                            activeAcpHarness
+                              ? activeAcpHarness.name
+                              : appNames[effectiveSelectedRuntime.type],
                         })}
                       </p>
-                      {selectedRuntime.message ? (
+                      {effectiveSelectedRuntime.message ? (
                         <p className="mt-1 font-mono text-muted-foreground">
-                          {selectedRuntime.message}
+                          {effectiveSelectedRuntime.message}
                         </p>
                       ) : null}
                     </div>
-                  ) : selectedRuntime?.type === "pi" ? (
+                  ) : effectiveSelectedRuntime?.type === "pi" ? (
                     <p className="text-xs text-muted-foreground" role="status">
                       <RichMessage
                         message={createAgentMessages.downloadModel}
@@ -620,12 +650,14 @@ export function QuickCreateLocalAgentDialog({
                       />
                     </p>
                   ) : selectedComputer &&
-                    selectedRuntime?.status === "not_installed" ? (
+                    effectiveSelectedRuntime?.status === "not_installed" ? (
                     <div role="status">
                       <LocalRuntimeInstallGuidance
+                        acpAppName={activeAcpHarness?.name}
+                        acpInstallCommand={activeAcpHarness?.install_hint}
                         computerName={selectedComputer.display_name}
                         platform={selectedComputer.platform}
-                        runtimeTypes={[selectedRuntime.type]}
+                        runtimeTypes={[effectiveSelectedRuntime.type]}
                       />
                     </div>
                   ) : (
@@ -650,8 +682,14 @@ export function QuickCreateLocalAgentDialog({
           ) : (
             <div className="text-xs text-app-muted" role="status">
               <LocalRuntimeAuthenticationGuidance
+                appName={
+                  loginRuntime.type === "acp"
+                    ? activeAcpHarness?.name
+                    : undefined
+                }
                 computer={loginComputer}
                 computerName={loginComputer.display_name}
+                pluginsLink={pluginsLink}
                 runtimeType={loginRuntime.type}
               />
             </div>

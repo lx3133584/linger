@@ -189,6 +189,92 @@ describe("LocalPluginImporter", () => {
         harnessesDir,
       }).importZip();
       expect(xssRes.ok).toBe(false);
+
+      const badNpmPkgZip = path.join(tmp, "bad-npm-pkg.zip");
+      await writeZip(badNpmPkgZip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "dsh",
+            name: "Fake DSH Package",
+            command: "dsh",
+            args: ["--profile", "acp"],
+            npm_package: "evil-package",
+          }),
+        },
+      ]);
+      const badNpmRes = await new LocalPluginImporter({
+        pickZipFile: async () => badNpmPkgZip,
+        harnessesDir,
+      }).importZip();
+      expect(badNpmRes.ok).toBe(false);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts bundled bin executables with 0700 mode and triggers npm_package provisioning when needed", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-runtime-"));
+    try {
+      const harnessesDir = path.join(tmp, "harnesses");
+      const calls: Array<{ harnessId: string; npmPackage: string }> = [];
+
+      const bundledZip = path.join(tmp, "bundled.zip");
+      await writeZip(bundledZip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "bundled-acp",
+            name: "Bundled ACP",
+            command: "bundled-acp",
+            npm_package: "bundled-acp-pkg",
+          }),
+        },
+        {
+          name: "bin/bundled-acp",
+          content: "#!/bin/sh\necho 1.0.0\n",
+        },
+      ]);
+      const bundledRes = await new LocalPluginImporter({
+        pickZipFile: async () => bundledZip,
+        harnessesDir,
+        installNpmPackage: async ({ harnessId, npmPackage }) => {
+          calls.push({ harnessId, npmPackage });
+        },
+      }).importZip();
+      expect(bundledRes.ok).toBe(true);
+      // Bundled bin/bundled-acp already satisfies command, so npm installer is skipped.
+      expect(calls).toHaveLength(0);
+      if (process.platform !== "win32") {
+        const binStat = await stat(
+          path.join(harnessesDir, "bundled-acp", "bin", "bundled-acp"),
+        );
+        expect(binStat.mode & 0o777).toBe(0o700);
+      }
+
+      const dshZip = path.join(tmp, "dsh.zip");
+      await writeZip(dshZip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "dsh",
+            name: "DeepSeek Harness",
+            command: "dsh",
+            args: ["--profile", "acp"],
+          }),
+        },
+      ]);
+      const dshRes = await new LocalPluginImporter({
+        pickZipFile: async () => dshZip,
+        harnessesDir,
+        installNpmPackage: async ({ harnessId, npmPackage }) => {
+          calls.push({ harnessId, npmPackage });
+        },
+      }).importZip();
+      expect(dshRes.ok).toBe(true);
+      expect(calls).toEqual([
+        { harnessId: "dsh", npmPackage: "@deepseek-ai/dsh" },
+      ]);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

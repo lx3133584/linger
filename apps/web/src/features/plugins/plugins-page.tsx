@@ -110,13 +110,21 @@ export function PluginsPage() {
         );
       }
       if (selectedComputer.status === "online" && imported.harnessId) {
-        await configureLocalComputerAcpHarness(
+        const configured = await configureLocalComputerAcpHarness(
           client,
           tenantId,
           selectedComputer.computer_id,
           imported.harnessId,
           { enabled: true },
         );
+        await invalidateInventory();
+        if (
+          configured.harness.status === "authentication_required" &&
+          configured.harness.allowed_env.length > 0
+        ) {
+          setConfigureHarnessId(configured.harness.id);
+        }
+        return imported;
       }
       await invalidateInventory();
       return imported;

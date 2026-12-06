@@ -4,17 +4,13 @@ Thin declarative plugin bundle for running `@deepseek-ai/dsh` (`dsh --profile ac
 
 ## Contents
 
-- `manifest.json`: declarative ACP harness registration (`id: "dsh"`, `command: "dsh"`, `args: ["--profile", "acp"]`, allowlisted `DEEPSEEK_API_KEY` and `DEEPSEEK_BASE_URL`).
+- `manifest.json`: declarative ACP harness registration (`id: "dsh"`, `command: "dsh"`, `args: ["--profile", "acp"]`, `npm_package: "@deepseek-ai/dsh@0.2.2-rc.5"`, allowlisted `DEEPSEEK_API_KEY` and `DEEPSEEK_BASE_URL`).
 - `icon.svg`: static brand icon rendered via isolated `data:image/svg+xml` URLs.
 
 ## Packaging & Importing
 
-1. Install the official CLI on your Computer:
-   ```sh
-   npm install -g @deepseek-ai/dsh
-   ```
-2. Build the `.zip` archive:
+1. Build the `.zip` archive:
    ```sh
    (cd examples/plugins && zip -r deepseek-harness.zip deepseek-harness/manifest.json deepseek-harness/icon.svg)
    ```
-3. In Linger Desktop, open **Settings › Plugins**, click **+ Import plugin**, select `deepseek-harness.zip`, and click **Configure** to save your `DEEPSEEK_API_KEY` locally on your Computer (`0600`).
+2. In Linger Desktop, open **Settings › Plugins**, click **+ Import plugin**, select `deepseek-harness.zip`, and click **Configure** to save your `DEEPSEEK_API_KEY` locally on your Computer (`0600`). If `dsh` is not already installed on `PATH`, Linger Desktop automatically provisions `@deepseek-ai/dsh` under `~/.linger/harnesses/dsh/runtime/`.
