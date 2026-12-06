@@ -107,7 +107,10 @@ Gateway and runs Agents. The daemon exits with the app.
   is never written over.
 - `src/main/local-plugins.ts`: `window.lingerDesktop.plugins.importZip()` opens
   a native `.zip` file picker in the main process, validates archive limits,
-  forbidden environment keys, and static SVG icons, and writes owner-only
+  forbidden environment keys, `npm_package` specifiers, and static SVG icons,
+  extracts bundled `bin/` executables or provisions `npm_package` into
+  `~/.linger/harnesses/<id>/runtime/` (passing `--ignore-scripts` for unverified
+  community plugins while `allow_unverified` is off), and writes owner-only
   `~/.linger/harnesses/<id>/manifest.json` (`0600` in a `0700` directory, plus
   Windows private ACLs) without sending archive bytes or executable commands
   over TeamHub.
