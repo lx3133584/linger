@@ -20,8 +20,6 @@ export const documentPageMessages = defineMessages("documentPage", {
   documentMode: "Document mode",
   read: "Read",
   currentMode: "Current mode",
-  editMode: "Edit mode",
-  readMode: "Read mode",
   moreActions: "More Document actions",
   pageHistory: "Page history",
 

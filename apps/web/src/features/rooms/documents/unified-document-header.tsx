@@ -593,7 +593,7 @@ function RoomDocumentActions({
       ]}
       trigger={
         <>
-          <span>{isEditing ? t(m.editMode) : t(m.readMode)}</span>
+          <span>{isEditing ? t(commonMessages.edit) : t(m.read)}</span>
           <Icon icon={ArrowDown01Icon} size={14} />
         </>
       }

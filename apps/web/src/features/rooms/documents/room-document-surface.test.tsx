@@ -240,7 +240,7 @@ describe("Unified Document legacy convergence", () => {
     }
   });
 
-  it("keeps a sent mail canvas in Read mode", async () => {
+  it("keeps a sent mail canvas read-only", async () => {
     const runtime = createDocumentTestRuntime();
     const document = seedRoomDocument(runtime, "sent-mail-canvas");
     showDocument(runtime, { ...document, can_edit_native_content: true });
@@ -256,7 +256,7 @@ describe("Unified Document legacy convergence", () => {
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Document mode" }),
-      ).toHaveTextContent("Read mode"),
+      ).toHaveTextContent("Read"),
     );
     expect(screen.getByTestId("document-body")).toHaveAttribute(
       "data-editable",
@@ -334,7 +334,7 @@ describe("Unified Document legacy convergence", () => {
         expect(body).not.toHaveAttribute("data-knowledge-title");
         expect(
           screen.getByRole("button", { name: "Document mode" }),
-        ).toHaveTextContent("Edit mode");
+        ).toHaveTextContent("Edit");
         expect(
           screen.getByRole("status", { name: /people in this document/ }),
         ).toBeVisible();
@@ -1040,7 +1040,7 @@ describe("Unified Document page", () => {
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Document mode" }),
-      ).toHaveTextContent("Read mode"),
+      ).toHaveTextContent("Read"),
     );
     fireEvent.click(screen.getByRole("button", { name: "Document mode" }));
     expect(screen.getByRole("menuitem", { name: "Edit" })).toBeDisabled();
@@ -1312,7 +1312,7 @@ describe("Unified Document page", () => {
     ).not.toBeNull();
     expect(
       screen.getByRole("button", { name: "Document mode" }),
-    ).toHaveTextContent("Edit mode");
+    ).toHaveTextContent("Edit");
     expect(screen.getByRole("button", { name: "Comments" })).toBeVisible();
     expect(screen.getByTestId("document-body")).toHaveAttribute(
       "data-editable",

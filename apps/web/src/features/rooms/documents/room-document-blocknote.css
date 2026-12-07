@@ -62,7 +62,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 10px;
-  border: 1px solid var(--app-border);
+  border: 0;
   border-radius: 6px;
   color: var(--app-ink);
   font-size: 12px;
@@ -73,7 +73,6 @@
 }
 
 .room-document-mode-trigger:hover {
-  border-color: color-mix(in srgb, var(--app-ink) 15%, transparent);
   background: hsl(var(--town-accent));
 }
 
@@ -954,6 +953,18 @@
 
 .room-document-blocknote .bn-editor [data-content-type="table"] :is(th, td) {
   border-color: hsl(var(--town-border));
+}
+
+/* BlockNote sets a row's handle 10px into its first cell, over the text,
+   and beside the table's own block handle. The row handle moves out of the
+   cell, into a gutter that keeps it clear of the block handle. The column
+   handle is the one BlockNote rotates. */
+.room-document-blocknote .bn-editor [data-content-type="table"] .tableWrapper {
+  padding-left: 30px;
+}
+
+.room-document-blocknote .bn-table-handle:not([style*="rotate"]) {
+  translate: -14px 0;
 }
 
 .room-document-blocknote .bn-editor [data-content-type="quote"] blockquote {
