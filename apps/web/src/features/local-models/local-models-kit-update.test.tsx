@@ -659,29 +659,20 @@ describe("LocalModelsKitDetailsSection", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("rolls back an applied update only after confirmation", async () => {
+  it("offers no roll back, even after an applied update", async () => {
     const upToDate = {
       auto_check_enabled: true,
       current_origin: "active" as const,
       current_version: "0.2.0",
       state: "up_to_date" as const,
     };
-    const { actions, runtime } = kitServer(upToDate, upToDate);
+    const { runtime } = kitServer(upToDate, upToDate);
     renderSection(runtime);
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Roll back to previous" }),
-    );
     expect(
-      screen.getByRole("group", { name: "Roll back local models engine?" }),
-    ).toBeInTheDocument();
-    expect(actions).toEqual([]);
-    const confirmRollback = screen.getByRole("button", {
-      name: "Confirm rollback",
-    });
-    expect(confirmRollback).toHaveAttribute("data-voice-risk", "confirm");
-    fireEvent.click(confirmRollback);
-    await waitFor(() => expect(actions).toEqual([{ action: "rollback" }]));
+      await screen.findByRole("button", { name: "Check for updates" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Roll back/ })).toBeNull();
   });
 
   it("keeps Check for updates and explains a refused check", async () => {
@@ -711,9 +702,6 @@ describe("LocalModelsKitDetailsSection", () => {
     );
     renderSection(runtime);
 
-    expect(
-      screen.queryByRole("button", { name: "Roll back to previous" }),
-    ).not.toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", { name: "Check for updates" }),
     );

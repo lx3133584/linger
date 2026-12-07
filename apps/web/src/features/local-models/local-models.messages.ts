@@ -618,8 +618,6 @@ export const localModelsMessages = defineMessages("localModels", {
   kitUpdateActionCheck: "Check for updates",
   kitUpdateActionChecking: "Checking…",
   kitUpdateActionRetry: "Retry",
-  kitUpdateActionRollback: "Roll back to previous",
-  kitUpdateActionRollingBack: "Rolling back…",
   kitUpdateActionDismiss: "Dismiss",
   kitUpdateIncompatibleTitle: "Engine update requires a newer Linger",
   kitUpdateIncompatibleBody:
@@ -650,13 +648,6 @@ export const localModelsMessages = defineMessages("localModels", {
     "Version {from} will be skipped until a newer release is available.",
   kitUpdateManualRolledBackBodyGeneric:
     "The previous local models engine version is now active.",
-  kitRollbackConfirmTitle: "Roll back local models engine?",
-  kitRollbackConfirmBody:
-    "Revert to the previous version and skip {version} until a newer release is available.",
-  kitRollbackConfirmBodyGeneric:
-    "Revert to the previous version and skip the current version until a newer release is available.",
-  kitRollbackConfirmAction: "Confirm rollback",
-  kitRollbackCancelAction: "Cancel",
   kitUpdateFailedTitle: "Engine update failed",
   kitUpdateFailedBody:
     "The update could not finish on this computer. Try again.",

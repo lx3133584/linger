@@ -636,9 +636,6 @@ export function LocalModelsKitDetailsSection({
   );
   const action = useLocalModelsKitAction(tenantId, computerId);
   const [checked, setChecked] = useState(false);
-  const [confirmingRollbackFor, setConfirmingRollbackFor] = useState<
-    string | null
-  >(null);
 
   const kitView = query.data;
   const status = kitView?.status;
@@ -650,9 +647,6 @@ export function LocalModelsKitDetailsSection({
   const canAct =
     kitView.viewer_is_owner && kitView.online && status.state !== "disabled";
   if (!canAct) return null;
-  const canRollback = !isBusy && status.current_origin === "active";
-  const showRollbackConfirm =
-    canRollback && confirmingRollbackFor === computerId;
   const pendingAction = action.isPending ? action.variables?.action : undefined;
   const errorCode = action.isError
     ? action.error instanceof TeamHubError
@@ -678,7 +672,6 @@ export function LocalModelsKitDetailsSection({
             disabled={action.isPending || updating}
             loading={updating}
             onClick={() => {
-              setConfirmingRollbackFor(null);
               action.mutate({ action: "apply" });
             }}
             size="compact"
@@ -697,7 +690,6 @@ export function LocalModelsKitDetailsSection({
             disabled={isBusy || action.isPending}
             loading={checking}
             onClick={() => {
-              setConfirmingRollbackFor(null);
               action.mutate(
                 { action: "check" },
                 { onSuccess: () => setChecked(true) },
@@ -712,65 +704,7 @@ export function LocalModelsKitDetailsSection({
               : t(m.kitUpdateActionCheck)}
           </Button>
         )}
-        {canRollback && !showRollbackConfirm ? (
-          <Button
-            disabled={action.isPending}
-            onClick={() => setConfirmingRollbackFor(computerId)}
-            size="compact"
-            tone="ghost"
-          >
-            {t(m.kitUpdateActionRollback)}
-          </Button>
-        ) : null}
       </div>
-
-      {showRollbackConfirm ? (
-        <div
-          aria-label={t(m.kitRollbackConfirmTitle)}
-          className="mt-2.5 rounded-xl border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] px-3 py-2.5"
-          role="group"
-        >
-          <p className="text-xs font-medium text-foreground">
-            {t(m.kitRollbackConfirmTitle)}
-          </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {status.current_version
-              ? t(m.kitRollbackConfirmBody, {
-                  version: status.current_version,
-                })
-              : t(m.kitRollbackConfirmBodyGeneric)}
-          </p>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button
-              data-voice-risk="confirm"
-              disabled={action.isPending}
-              loading={pendingAction === "rollback"}
-              onClick={() =>
-                action.mutate(
-                  { action: "rollback" },
-                  {
-                    onSettled: () => setConfirmingRollbackFor(null),
-                  },
-                )
-              }
-              size="compact"
-              tone="danger"
-            >
-              {pendingAction === "rollback"
-                ? t(m.kitUpdateActionRollingBack)
-                : t(m.kitRollbackConfirmAction)}
-            </Button>
-            <Button
-              disabled={action.isPending}
-              onClick={() => setConfirmingRollbackFor(null)}
-              size="compact"
-              tone="subtle"
-            >
-              {t(m.kitRollbackCancelAction)}
-            </Button>
-          </div>
-        </div>
-      ) : null}
 
       {action.isError ? (
         <div className="mt-2.5">
