@@ -630,7 +630,9 @@ export function ModelRow({
           ) : showsOpenChatLink && anotherMeChatHref ? (
             <OpenChatLink href={anotherMeChatHref} onClick={stopRowClick} />
           ) : null}
-          {action ? (
+          {/* While a cancel, unload or remove is under way the status line says
+              so; the button would only repeat it. */}
+          {action && !(ending && requested === action[2]) ? (
             <Button
               aria-label={t(action[3], { name: model.name })}
               className="px-2.5"

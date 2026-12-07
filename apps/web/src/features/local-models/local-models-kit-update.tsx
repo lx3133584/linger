@@ -682,7 +682,7 @@ export function LocalModelsKitDetailsSection({
               : t(m.kitUpdateActionUpdate)}
           </Button>
         ) : checkResult ? (
-          <p className="text-sm text-muted-foreground" role="status">
+          <p className="text-xs text-muted-foreground" role="status">
             {checkResult}
           </p>
         ) : (
