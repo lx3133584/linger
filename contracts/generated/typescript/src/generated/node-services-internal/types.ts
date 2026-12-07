@@ -1595,6 +1595,8 @@ export interface components {
       agent_actor_id?: string;
       /** @description Optional stateful Runtime thread key reused across Live turns. */
       session_key?: string;
+      /** @description Optional resident session instance ID required to continue a previously seeded session without amnesia. */
+      expected_session_instance_id?: string;
       turn_key: string;
       instructions: string;
       input: string;

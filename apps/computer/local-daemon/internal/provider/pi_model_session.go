@@ -70,14 +70,15 @@ func (m ModelInvoker) piSessionInvoke(
 		ManagedMCPExtension: m.PiMCPExtension,
 		ConfigDigest:        configDigest,
 	}, native.PiModelCall{
-		Session:            request.SessionKey,
-		Instructions:       request.Instructions,
-		Input:              prompt,
-		OutputSchema:       schema,
-		PiNativeJSONSchema: request.PiNativeJSONSchema,
-		Effort:             request.ReasoningEffort,
-		MaxOutputChars:     request.MaxOutputChars,
-		OnDelta:            request.OnDelta,
+		Session:                   request.SessionKey,
+		ExpectedSessionInstanceID: request.ExpectedSessionInstanceID,
+		Instructions:              request.Instructions,
+		Input:                     prompt,
+		OutputSchema:              schema,
+		PiNativeJSONSchema:        request.PiNativeJSONSchema,
+		Effort:                    request.ReasoningEffort,
+		MaxOutputChars:            request.MaxOutputChars,
+		OnDelta:                   request.OnDelta,
 	})
 	model := cmp.Or(answer.Model, requestedModel, installed.DefaultModel)
 	answerOut := max(answer.Output, 0)
@@ -89,6 +90,12 @@ func (m ModelInvoker) piSessionInvoke(
 		ReasoningTokens:       min(max(answer.Reasoning, 0), answerOut),
 	}
 	switch {
+	case errors.Is(err, native.ErrModelSessionMismatch):
+		return ModelInvokeResult{
+			Outcome:         ModelInvokeFailed,
+			Reason:          "Resident model session is no longer active",
+			SessionMismatch: true,
+		}, true
 	case errors.Is(err, native.ErrPiModelSessionBusy):
 		return ModelInvokeResult{}, false
 	case errors.Is(err, native.ErrPiModelOutputLimit):
@@ -116,11 +123,12 @@ func (m ModelInvoker) piSessionInvoke(
 		}, true
 	}
 	return ModelInvokeResult{
-		Outcome:         ModelInvokeCompleted,
-		Text:            answer.Text,
-		Model:           model,
-		Usage:           nonZeroModelInvokeUsage(answerUsage),
-		StatefulSession: answer.SessionRetained,
+		Outcome:           ModelInvokeCompleted,
+		Text:              answer.Text,
+		Model:             model,
+		Usage:             nonZeroModelInvokeUsage(answerUsage),
+		StatefulSession:   answer.SessionRetained,
+		SessionInstanceID: answer.SessionInstanceID,
 	}, true
 }
 

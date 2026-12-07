@@ -649,40 +649,65 @@ describe("Runner Gateway local TTS", () => {
     );
   });
 
-  it("gates context_id on local_tts_stream by daemon version for wire backward compatibility", async () => {
-    const legacy = await connect(undefined, "0.74.0");
-    const legacyStart = legacy.gateway.streamLocalTts({
-      ...target,
-      input: "Legacy daemon clause",
-      contextId: "sess-1:turn-1",
-    });
-    const legacyReq = await legacy.nextStreamCommand();
-    expect(legacyReq.context_id).toBeUndefined();
-    await legacy.connection.receive({
-      type: "local_tts.stream_chunk",
-      ...identityOf(legacyReq),
-      seq: 0,
-      sample_rate: 48_000,
-      pcm_base64: Buffer.from([1, 2]).toString("base64"),
-    });
-    await legacy.connection.receive({
-      type: "executed",
-      kind: "local_tts_stream",
-      outcome: "succeeded",
-      ...identityOf(legacyReq),
-      sample_rate: 48_000,
-      total_bytes: 2,
-      chunk_count: 1,
-      duration_seconds: 2 / 96_000,
-      model: "moss-tts-nano-100m",
-      voice: "Zhiming",
-      requested_device: "cpu",
-      effective_device: "cpu",
-    });
-    const legacyStarted = await legacyStart;
-    await legacyStarted.stream.cancel();
+  it("gates context_id on local_tts_stream and local_tts_synthesize by daemon version for wire backward compatibility", async () => {
+    for (const legacyVersion of ["0.74.0", "0.76.0"]) {
+      const legacy = await connect(undefined, legacyVersion);
+      const legacyStart = legacy.gateway.streamLocalTts({
+        ...target,
+        input: "Legacy daemon clause",
+        contextId: "sess-1:turn-1",
+      });
+      const legacyReq = await legacy.nextStreamCommand();
+      expect(legacyReq.context_id).toBeUndefined();
+      await legacy.connection.receive({
+        type: "local_tts.stream_chunk",
+        ...identityOf(legacyReq),
+        seq: 0,
+        sample_rate: 48_000,
+        pcm_base64: Buffer.from([1, 2]).toString("base64"),
+      });
+      await legacy.connection.receive({
+        type: "executed",
+        kind: "local_tts_stream",
+        outcome: "succeeded",
+        ...identityOf(legacyReq),
+        sample_rate: 48_000,
+        total_bytes: 2,
+        chunk_count: 1,
+        duration_seconds: 2 / 96_000,
+        model: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+      const legacyStarted = await legacyStart;
+      await legacyStarted.stream.cancel();
 
-    for (const daemonVersion of ["0.75.0", "dev"]) {
+      const legacyBatchPromise = legacy.gateway.synthesizeLocalTts({
+        ...target,
+        input: "Legacy batch clause",
+        contextId: "sess-1:batch-1",
+      });
+      const legacyBatchReq = await legacy.nextSynthesizeCommand();
+      expect(legacyBatchReq.context_id).toBeUndefined();
+      await legacy.connection.receive({
+        type: "executed",
+        kind: "local_tts_synthesize",
+        outcome: "succeeded",
+        ...identityOf(legacyBatchReq),
+        audio_wav_base64: Buffer.from([1, 2]).toString("base64"),
+        content_type: "audio/wav",
+        sample_rate: 24_000,
+        duration_seconds: 0.1,
+        model: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+      await legacyBatchPromise;
+    }
+
+    for (const daemonVersion of ["0.77.0", "dev"]) {
       const modern = await connect(undefined, daemonVersion);
       const modernStart = modern.gateway.streamLocalTts({
         ...target,
@@ -714,6 +739,29 @@ describe("Runner Gateway local TTS", () => {
       });
       const modernStarted = await modernStart;
       await modernStarted.stream.cancel();
+
+      const modernBatchPromise = modern.gateway.synthesizeLocalTts({
+        ...target,
+        input: "Modern batch clause",
+        contextId: "sess-1:batch-2",
+      });
+      const modernBatchReq = await modern.nextSynthesizeCommand();
+      expect(modernBatchReq.context_id).toBe("sess-1:batch-2");
+      await modern.connection.receive({
+        type: "executed",
+        kind: "local_tts_synthesize",
+        outcome: "succeeded",
+        ...identityOf(modernBatchReq),
+        audio_wav_base64: Buffer.from([3, 4]).toString("base64"),
+        content_type: "audio/wav",
+        sample_rate: 24_000,
+        duration_seconds: 0.1,
+        model: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+      await modernBatchPromise;
     }
   });
 });

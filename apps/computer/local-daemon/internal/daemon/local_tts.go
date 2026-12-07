@@ -248,6 +248,7 @@ func (d *Daemon) handleLocalTtsSynthesizeCommand(ctx context.Context, stream tra
 		UseGPU:            request.UseGpu,
 		KeepLoadedSeconds: request.KeepLoadedSeconds,
 		Instructions:      request.Instructions,
+		ContextID:         request.ContextID,
 	})
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !expiresAt.After(time.Now()) {

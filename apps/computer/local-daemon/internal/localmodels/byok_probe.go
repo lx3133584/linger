@@ -239,9 +239,11 @@ func classifyLlamaPropsThinkingControl(doc map[string]any) string {
 
 // probeLlamaThinkingControl performs a best-effort GET against a
 // llama.cpp-compatible /props endpoint to detect how Pi's openai-completions
-// adapter should disable thinking when requested. Non-transient HTTP responses
-// without a matching chat_template return piThinkingControlNone; transient
-// network or timeout errors return "" so callers do not cache a negative result.
+// adapter should disable thinking when requested. Definitive non-llama HTTP
+// responses (2xx without a matching template, 4xx except 429, or 501) return
+// piThinkingControlNone; transient failures (transport/timeout errors, HTTP
+// 429, HTTP 5xx other than 501, or body read errors) return "" so callers do
+// not cache or persist a negative result.
 func probeLlamaThinkingControl(ctx context.Context, client *http.Client, baseURL, apiKey string, private bool) string {
 	if piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
 		return piThinkingControlNone
@@ -256,13 +258,38 @@ func probeLlamaThinkingControl(ctx context.Context, client *http.Client, baseURL
 		probeCtx, cancel = context.WithTimeout(ctx, byokLlamaPropsTimeout)
 		defer cancel()
 	}
-	doc, err := callByokJSON(probeCtx, client, http.MethodGet, propsURL, "openai-chat", apiKey, private, nil)
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, propsURL, nil)
 	if err != nil {
-		var sourceErr *ModelSourceError
-		if errors.As(err, &sourceErr) && !sourceErr.Retryable {
-			return piThinkingControlNone
-		}
 		return ""
+	}
+	setByokHeaders(req, "openai-chat", apiKey)
+	plainHTTP := strings.EqualFold(req.URL.Scheme, "http")
+	httpClient := byokHTTPClient(client, private, plainHTTP)
+	if client == nil {
+		defer httpClient.CloseIdleConnections()
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests ||
+		(resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented) {
+		return ""
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return piThinkingControlNone
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxByokProbeBytes+1))
+	if readErr != nil {
+		return ""
+	}
+	if len(raw) > maxByokProbeBytes {
+		return piThinkingControlNone
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return piThinkingControlNone
 	}
 	if detected := classifyLlamaPropsThinkingControl(doc); detected != "" {
 		return detected

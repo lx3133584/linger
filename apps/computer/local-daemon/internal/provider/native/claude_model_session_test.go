@@ -575,4 +575,69 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 			t.Fatalf("expected canceled session to retire, remaining=%d", remaining)
 		}
 	})
+
+	t.Run("session_retained_and_expected_instance_id_guard", func(t *testing.T) {
+		sessions := &ClaudeModelSessions{MaxInputTokens: 50_000}
+		defer sessions.Close()
+		rt := ClaudeModelRuntime{
+			Executable: program,
+			Version:    "2.1.335",
+			Environment: map[string]string{
+				fixtureEnvKey: "claude-model-session",
+			},
+			Dir:  workDir,
+			Root: rootDir,
+		}
+		ans1, err := sessions.Run(t.Context(), rt, ClaudeModelCall{
+			Session:      "inst-sess",
+			Instructions: "Rules.",
+			Input:        "turn 1",
+		})
+		if err != nil || !ans1.SessionRetained || ans1.SessionInstanceID == "" {
+			t.Fatalf("turn 1 = %+v, err=%v (want retained + instanceID)", ans1, err)
+		}
+		// Matching ExpectedSessionInstanceID reuses the same live instance.
+		ans2, err := sessions.Run(t.Context(), rt, ClaudeModelCall{
+			Session:                   "inst-sess",
+			ExpectedSessionInstanceID: ans1.SessionInstanceID,
+			Instructions:              "Rules.",
+			Input:                     "turn 2",
+		})
+		if err != nil || !ans2.SessionRetained || ans2.SessionInstanceID != ans1.SessionInstanceID {
+			t.Fatalf("turn 2 = %+v, err=%v (want same instance %q)", ans2, err, ans1.SessionInstanceID)
+		}
+		// Wrong ExpectedSessionInstanceID fails fast without replacing the session.
+		if _, mismatchErr := sessions.Run(t.Context(), rt, ClaudeModelCall{
+			Session:                   "inst-sess",
+			ExpectedSessionInstanceID: "stale-instance-id",
+			Instructions:              "Rules.",
+			Input:                     "delta",
+		}); !errors.Is(mismatchErr, ErrModelSessionMismatch) {
+			t.Fatalf("mismatch err = %v, want ErrModelSessionMismatch", mismatchErr)
+		}
+		// Evicting the session causes the old instance ID to fail fast with ErrModelSessionMismatch.
+		sessions.Close()
+		if _, evictedErr := sessions.Run(t.Context(), rt, ClaudeModelCall{
+			Session:                   "inst-sess",
+			ExpectedSessionInstanceID: ans1.SessionInstanceID,
+			Instructions:              "Rules.",
+			Input:                     "delta after close",
+		}); !errors.Is(evictedErr, ErrModelSessionMismatch) {
+			t.Fatalf("evicted err = %v, want ErrModelSessionMismatch", evictedErr)
+		}
+		// Heavy input retires the session and reports SessionRetained=false.
+		heavyRT := rt
+		heavyRT.Environment = map[string]string{
+			fixtureEnvKey:               "claude-model-session",
+			claudeSessionFixtureModeEnv: "heavy-input",
+		}
+		heavyAns, err := sessions.Run(t.Context(), heavyRT, ClaudeModelCall{
+			Session:      "heavy-sess",
+			Instructions: "Rules.",
+			Input:        "big prompt",
+		})
+		if err != nil || heavyAns.SessionRetained || heavyAns.SessionInstanceID != "" {
+			t.Fatalf("heavy turn = %+v, err=%v (want retired, empty instanceID)", heavyAns, err)
+		}
+	})
 }

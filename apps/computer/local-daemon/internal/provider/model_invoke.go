@@ -148,6 +148,10 @@ type ModelInvokeRequest struct {
 	// SessionKey names the session a structured call belongs to; calls of one
 	// session share a resident Codex or Antigravity session.
 	SessionKey string
+	// ExpectedSessionInstanceID requires the resident session for SessionKey to
+	// match this live instance ID; otherwise Invoke fails fast with
+	// SessionMismatch=true instead of spawning an empty process.
+	ExpectedSessionInstanceID string
 	// MaxOutputChars caps the reply a session call may stream; zero is no cap.
 	MaxOutputChars int
 	// PiNativeJSONSchema enables native response_format json_schema injection via
@@ -223,8 +227,15 @@ type ModelInvokeResult struct {
 	Usage          *ModelInvokeUsage
 	Reason         string
 	// StatefulSession reports that the Runtime executed this call inside a
-	// resident stateful session for the requested SessionKey.
+	// resident stateful session for the requested SessionKey and retained it
+	// for follow-up turns.
 	StatefulSession bool
+	// SessionInstanceID identifies the live retained resident session instance
+	// when StatefulSession is true.
+	SessionInstanceID string
+	// SessionMismatch reports that ExpectedSessionInstanceID did not match an
+	// active resident session so the caller must re-seed with full history.
+	SessionMismatch bool
 }
 
 // ModelInvoker runs one-shot model calls on the installed Runtime
@@ -356,6 +367,13 @@ func (m ModelInvoker) Invoke(ctx context.Context, request ModelInvokeRequest) Mo
 func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, installed ModelInvokeRuntime) ModelInvokeResult {
 	if result, ok := m.sessionInvoke(ctx, request, installed); ok {
 		return result
+	}
+	if request.ExpectedSessionInstanceID != "" {
+		return ModelInvokeResult{
+			Outcome:         ModelInvokeFailed,
+			Reason:          "Resident model session is no longer active",
+			SessionMismatch: true,
+		}
 	}
 	root, retainTemp, cleanup, err := m.prepareTemp()
 	if err != nil {
@@ -526,7 +544,8 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 		Executable: installed.ExecutablePath, Version: installed.Version, Model: effectiveModel,
 		Environment: environment, Dir: work, Args: args,
 	}, native.CodexModelCall{
-		Session: request.SessionKey, Instructions: request.Instructions, Input: request.Input,
+		Session: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID,
+		Instructions: request.Instructions, Input: request.Input,
 		OutputSchema: request.OutputSchema, Effort: effort, MaxOutputChars: request.MaxOutputChars,
 		OnDelta: request.OnDelta,
 	})
@@ -540,6 +559,10 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 		ReasoningTokens:       min(max(answer.Reasoning, 0), answerOut),
 	}
 	switch {
+	case errors.Is(err, native.ErrModelSessionMismatch):
+		return ModelInvokeResult{
+			Outcome: ModelInvokeFailed, Reason: "Resident model session is no longer active", SessionMismatch: true,
+		}, true
 	case errors.Is(err, native.ErrCodexModelSessionBusy):
 		return ModelInvokeResult{}, false
 	case errors.Is(err, native.ErrCodexModelOutputLimit):
@@ -567,7 +590,8 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 		}, true
 	}
 	return ModelInvokeResult{
-		Outcome: ModelInvokeCompleted, Text: answer.Text, Model: model, Usage: answerUsage, StatefulSession: true,
+		Outcome: ModelInvokeCompleted, Text: answer.Text, Model: model, Usage: answerUsage,
+		StatefulSession: answer.SessionRetained, SessionInstanceID: answer.SessionInstanceID,
 	}, true
 }
 
@@ -942,7 +966,7 @@ func claudeModelInvocation(request ModelInvokeRequest, environment map[string]st
 	streaming := request.OnDelta != nil && (request.Mode == ModelInvokeStructured || request.Mode == ModelInvokeText)
 	var (
 		stdout    io.Writer
-		reported  claudeInvokeOutput
+		reported  native.ClaudeStreamResult
 		parseOnce sync.Once
 		parseErr  error
 	)
@@ -985,7 +1009,7 @@ func claudePreparedInvocation(
 	release func(),
 	installed ModelInvokeRuntime,
 	stdout io.Writer,
-	reported *claudeInvokeOutput,
+	reported *native.ClaudeStreamResult,
 	parse func() error,
 	streaming bool,
 	systemPromptFile string,
@@ -1015,7 +1039,7 @@ func claudePreparedInvocation(
 			if strings.TrimSpace(text) == "" && request.Mode != ModelInvokeWorkspace {
 				return ModelInvokeResult{}, errors.New("Runtime exited without a reply")
 			}
-			return ModelInvokeResult{Text: text, Model: reported.model(), Usage: reported.usage()}, nil
+			return ModelInvokeResult{Text: text, Model: reported.SingleModel(), Usage: claudeStreamResultUsage(*reported)}, nil
 		},
 		failure: func() string {
 			if parse() == nil && reported.IsError {
@@ -1039,13 +1063,13 @@ func claudePreparedInvocation(
 		},
 		usage: func() *ModelInvokeUsage {
 			if parse() == nil {
-				return reported.usage()
+				return claudeStreamResultUsage(*reported)
 			}
 			return nil
 		},
 		reportedModel: func() string {
 			if parse() == nil {
-				return reported.model()
+				return reported.SingleModel()
 			}
 			return ""
 		},
@@ -1097,35 +1121,26 @@ func claudeModelInvokeArgsWithStreaming(mode, effort, model string, schema json.
 	return args
 }
 
-type claudeStreamBlockState struct {
-	blockType   string
-	toolName    string
-	jsonStarted bool
-	nonJSONText bool
-}
-
-// claudeInvokeStreamEvents parses `claude -p --output-format stream-json --verbose
-// --include-partial-messages` NDJSON output, forwarding incremental reply chunks
-// to onDelta while capturing the final `result` frame.
+// claudeInvokeStreamEvents adapts the shared native.ClaudeStreamParser to an
+// io.Writer for one-shot `claude -p --output-format stream-json --verbose
+// --include-partial-messages` calls, forwarding incremental reply chunks to
+// onDelta while capturing the final `result` frame.
 type claudeInvokeStreamEvents struct {
-	mode    string
 	onDelta func(string)
 
-	mu                     sync.Mutex
-	line                   []byte
-	skipping               bool
-	overflow               bool
-	hasResult              bool
-	reported               claudeInvokeOutput
-	blocks                 map[int]*claudeStreamBlockState
-	sawStructuredToolDelta bool
+	mu        sync.Mutex
+	line      []byte
+	skipping  bool
+	overflow  bool
+	hasResult bool
+	reported  native.ClaudeStreamResult
+	parser    *native.ClaudeStreamParser
 }
 
 func newClaudeInvokeStreamEvents(mode string, onDelta func(string)) *claudeInvokeStreamEvents {
 	return &claudeInvokeStreamEvents{
-		mode:    mode,
 		onDelta: onDelta,
-		blocks:  map[int]*claudeStreamBlockState{},
+		parser:  native.NewClaudeStreamParser(mode == ModelInvokeStructured),
 	}
 }
 
@@ -1165,7 +1180,7 @@ func (e *claudeInvokeStreamEvents) Write(value []byte) (int, error) {
 	return len(value), nil
 }
 
-func (e *claudeInvokeStreamEvents) result() (claudeInvokeOutput, error) {
+func (e *claudeInvokeStreamEvents) result() (native.ClaudeStreamResult, error) {
 	var trailingDelta string
 	e.mu.Lock()
 	if !e.skipping && len(bytes.TrimSpace(e.line)) > 0 {
@@ -1180,177 +1195,35 @@ func (e *claudeInvokeStreamEvents) result() (claudeInvokeOutput, error) {
 		e.onDelta(trailingDelta)
 	}
 	if overflow {
-		return claudeInvokeOutput{}, errors.New("Runtime reply exceeds the model invocation limit")
+		return native.ClaudeStreamResult{}, errors.New("Runtime reply exceeds the model invocation limit")
 	}
 	if !hasResult {
-		return claudeInvokeOutput{}, errors.New("Runtime reply is not valid JSON output")
+		return native.ClaudeStreamResult{}, errors.New("Runtime reply is not valid JSON output")
 	}
 	return reported, nil
 }
 
 func (e *claudeInvokeStreamEvents) observeLocked(line []byte) string {
-	trimmed := bytes.TrimSpace(line)
-	if len(trimmed) == 0 {
-		return ""
+	delta, res := e.parser.ObserveLine(line)
+	if res != nil {
+		e.reported = *res
+		e.hasResult = true
 	}
-	var envelope struct {
-		Type            string          `json:"type"`
-		ParentToolUseID string          `json:"parent_tool_use_id"`
-		Event           json.RawMessage `json:"event"`
-	}
-	if json.Unmarshal(trimmed, &envelope) != nil {
-		return ""
-	}
-	switch envelope.Type {
-	case "result":
-		var out claudeInvokeOutput
-		if json.Unmarshal(trimmed, &out) == nil {
-			e.reported = out
-			e.hasResult = true
-		}
-		return ""
-	case "stream_event":
-		if envelope.ParentToolUseID != "" || len(envelope.Event) == 0 {
-			return ""
-		}
-		return e.observeStreamEventLocked(envelope.Event)
-	default:
-		return ""
-	}
+	return delta
 }
 
-func (e *claudeInvokeStreamEvents) observeStreamEventLocked(raw json.RawMessage) string {
-	var event struct {
-		Type         string `json:"type"`
-		Index        int    `json:"index"`
-		ContentBlock *struct {
-			Type string `json:"type"`
-			Name string `json:"name"`
-		} `json:"content_block"`
-		Delta *struct {
-			Type        string `json:"type"`
-			Text        string `json:"text"`
-			PartialJSON string `json:"partial_json"`
-		} `json:"delta"`
-	}
-	if json.Unmarshal(raw, &event) != nil {
-		return ""
-	}
-	switch event.Type {
-	case "content_block_start":
-		if event.ContentBlock != nil {
-			e.blocks[event.Index] = &claudeStreamBlockState{
-				blockType: event.ContentBlock.Type,
-				toolName:  event.ContentBlock.Name,
-			}
-		}
-		return ""
-	case "content_block_stop":
-		delete(e.blocks, event.Index)
-		return ""
-	case "content_block_delta":
-		if event.Delta == nil {
-			return ""
-		}
-		block := e.blocks[event.Index]
-		if e.mode == ModelInvokeStructured {
-			switch event.Delta.Type {
-			case "input_json_delta":
-				if event.Delta.PartialJSON == "" {
-					return ""
-				}
-				if block != nil && block.blockType == "tool_use" && block.toolName != "" && block.toolName != "StructuredOutput" {
-					return ""
-				}
-				e.sawStructuredToolDelta = true
-				return event.Delta.PartialJSON
-			case "text_delta":
-				if event.Delta.Text == "" || e.sawStructuredToolDelta {
-					return ""
-				}
-				if block == nil {
-					block = &claudeStreamBlockState{blockType: "text"}
-					e.blocks[event.Index] = block
-				}
-				if block.nonJSONText {
-					return ""
-				}
-				if block.jsonStarted {
-					return event.Delta.Text
-				}
-				trimmed := strings.TrimLeft(event.Delta.Text, " \t\r\n")
-				if trimmed == "" {
-					return ""
-				}
-				if trimmed[0] == '{' {
-					block.jsonStarted = true
-					return trimmed
-				}
-				block.nonJSONText = true
-				return ""
-			default:
-				return ""
-			}
-		}
-		if event.Delta.Type == "text_delta" {
-			return event.Delta.Text
-		}
-		return ""
-	default:
-		return ""
-	}
-}
-
-type claudeInvokeOutput struct {
-	IsError          bool            `json:"is_error"`
-	TerminalReason   string          `json:"terminal_reason"`
-	APIErrorStatus   float64         `json:"api_error_status"`
-	Result           string          `json:"result"`
-	StructuredOutput json.RawMessage `json:"structured_output"`
-	Usage            *struct {
-		InputTokens              int64 `json:"input_tokens"`
-		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-		OutputTokens             int64 `json:"output_tokens"`
-		ReasoningTokens          int64 `json:"reasoning_tokens"`
-		ThinkingTokens           int64 `json:"thinking_tokens"`
-		OutputTokensDetails      *struct {
-			ThinkingTokens int64 `json:"thinking_tokens"`
-		} `json:"output_tokens_details"`
-	} `json:"usage"`
-	ModelUsage map[string]json.RawMessage `json:"modelUsage"`
-}
-
-func (o claudeInvokeOutput) usage() *ModelInvokeUsage {
-	if o.Usage == nil {
+func claudeStreamResultUsage(o native.ClaudeStreamResult) *ModelInvokeUsage {
+	input, cached, cacheWrite, output, reasoning, ok := o.UsageTotals()
+	if !ok {
 		return nil
 	}
-	input := max(o.Usage.InputTokens, 0)
-	cacheRead := max(o.Usage.CacheReadInputTokens, 0)
-	cacheWrite := max(o.Usage.CacheCreationInputTokens, 0)
-	output := max(o.Usage.OutputTokens, 0)
-	var detailThinking int64
-	if o.Usage.OutputTokensDetails != nil {
-		detailThinking = max(o.Usage.OutputTokensDetails.ThinkingTokens, 0)
-	}
 	return &ModelInvokeUsage{
-		InputTokens:           input + cacheRead + cacheWrite,
-		CachedInputTokens:     cacheRead,
+		InputTokens:           input,
+		CachedInputTokens:     cached,
 		CacheWriteInputTokens: cacheWrite,
 		OutputTokens:          output,
-		ReasoningTokens:       min(max(o.Usage.ReasoningTokens, o.Usage.ThinkingTokens, detailThinking, 0), output),
+		ReasoningTokens:       reasoning,
 	}
-}
-
-func (o claudeInvokeOutput) model() string {
-	models := make([]string, 0, len(o.ModelUsage))
-	for model := range o.ModelUsage {
-		models = append(models, model)
-	}
-	if len(models) != 1 {
-		return ""
-	}
-	return models[0]
 }
 
 func readModelInvokeReply(path string) (string, error) {

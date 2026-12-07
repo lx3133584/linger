@@ -9,8 +9,10 @@ export interface ModelCallAnswer {
     | string
     | readonly ModelInvokeFile[];
   /** True when the Runtime ran this call in a resident stateful session for the
-   * requested sessionKey. */
+   * requested sessionKey and retained it for follow-up turns. */
   readonly statefulSession?: boolean;
+  /** Opaque identifier of the live retained resident session instance. */
+  readonly sessionInstanceId?: string;
 }
 
 /**

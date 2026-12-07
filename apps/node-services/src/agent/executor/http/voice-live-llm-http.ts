@@ -247,6 +247,7 @@ export interface VoiceLiveLlmStreamRequest {
   readonly agentActorId?: string;
   readonly turnKey: string;
   readonly sessionKey?: string;
+  readonly expectedSessionInstanceId?: string;
   readonly instructions: string;
   readonly input: string;
   readonly tools: readonly VoiceLiveLlmToolDef[];
@@ -321,7 +322,18 @@ export function parseVoiceLiveLlmRequest(
       : isNonEmptyString(body.session_key, 200)
         ? body.session_key
         : null;
-  if (ownerActorId === null || agentActorId === null || sessionKey === null) {
+  const expectedSessionInstanceId =
+    body.expected_session_instance_id === undefined
+      ? undefined
+      : isNonEmptyString(body.expected_session_instance_id, 128)
+        ? body.expected_session_instance_id
+        : null;
+  if (
+    ownerActorId === null ||
+    agentActorId === null ||
+    sessionKey === null ||
+    expectedSessionInstanceId === null
+  ) {
     return undefined;
   }
   const timeoutMs =
@@ -360,6 +372,7 @@ export function parseVoiceLiveLlmRequest(
     ...(agentActorId ? { agentActorId } : {}),
     turnKey: body.turn_key,
     ...(sessionKey ? { sessionKey } : {}),
+    ...(expectedSessionInstanceId ? { expectedSessionInstanceId } : {}),
     instructions: body.instructions,
     input: body.input,
     tools,
@@ -838,7 +851,11 @@ export function registerVoiceLiveLlmRoute(
       );
     }
     const modelCall = deps.modelCall;
-    const signal = context.req.raw.signal;
+    const streamCancel = new AbortController();
+    const signal = AbortSignal.any([
+      context.req.raw.signal,
+      streamCancel.signal,
+    ]);
     const target = resolveModelTarget(parsed);
     const instructions = buildLiveToolInstructions(
       parsed.instructions,
@@ -874,11 +891,13 @@ export function registerVoiceLiveLlmRoute(
                 attemptKey: string,
                 attemptInput: string,
                 attemptSessionKey?: string,
+                attemptExpectedSessionInstanceId?: string,
               ): Promise<{
                 readonly speech: string;
                 readonly rawCalls: readonly unknown[];
                 readonly model: string;
                 readonly statefulSession: boolean;
+                readonly sessionInstanceId?: string;
                 readonly streamedSpeech: string;
               }> => {
                 const speechExtractor = new StreamingJsonStringFieldExtractor(
@@ -895,6 +914,12 @@ export function registerVoiceLiveLlmRoute(
                     input: attemptInput,
                     ...(attemptSessionKey
                       ? { sessionKey: attemptSessionKey }
+                      : {}),
+                    ...(attemptExpectedSessionInstanceId
+                      ? {
+                          expectedSessionInstanceId:
+                            attemptExpectedSessionInstanceId,
+                        }
                       : {}),
                     timeoutMs: parsed.timeoutMs,
                     signal,
@@ -917,6 +942,9 @@ export function registerVoiceLiveLlmRoute(
                       : [],
                     model: result.model,
                     statefulSession: result.statefulSession === true,
+                    ...(result.sessionInstanceId
+                      ? { sessionInstanceId: result.sessionInstanceId }
+                      : {}),
                     streamedSpeech,
                   };
                 } catch (error) {
@@ -937,6 +965,9 @@ export function registerVoiceLiveLlmRoute(
                         rawCalls: recovered.tool_calls,
                         model: error.model ?? "recovered",
                         statefulSession: error.statefulSession === true,
+                        ...(error.sessionInstanceId
+                          ? { sessionInstanceId: error.sessionInstanceId }
+                          : {}),
                         streamedSpeech,
                       };
                     }
@@ -946,6 +977,9 @@ export function registerVoiceLiveLlmRoute(
                         rawCalls: [],
                         model: error.model ?? "recovered",
                         statefulSession: error.statefulSession === true,
+                        ...(error.sessionInstanceId
+                          ? { sessionInstanceId: error.sessionInstanceId }
+                          : {}),
                         streamedSpeech,
                       };
                     }
@@ -960,6 +994,7 @@ export function registerVoiceLiveLlmRoute(
                   parsed.turnKey,
                   parsed.input,
                   parsed.sessionKey,
+                  parsed.expectedSessionInstanceId,
                 );
               } catch (firstError) {
                 const remainingMs = parsed.timeoutMs - (Date.now() - startedAt);
@@ -980,6 +1015,10 @@ export function registerVoiceLiveLlmRoute(
                 turnResult = await runStructuredAttempt(
                   `${parsed.turnKey}:retry1`,
                   correctionInput,
+                  firstError.statefulSession ? parsed.sessionKey : undefined,
+                  firstError.statefulSession
+                    ? firstError.sessionInstanceId
+                    : undefined,
                 );
               }
 
@@ -988,6 +1027,7 @@ export function registerVoiceLiveLlmRoute(
                 rawCalls,
                 model,
                 statefulSession,
+                sessionInstanceId,
                 streamedSpeech,
               } = turnResult;
               const toolCalls = rawCalls.flatMap((entry, index) => {
@@ -1021,6 +1061,9 @@ export function registerVoiceLiveLlmRoute(
                 effort: "none",
                 latency_ms: Date.now() - startedAt,
                 stateful_session: statefulSession,
+                ...(statefulSession && sessionInstanceId
+                  ? { session_instance_id: sessionInstanceId }
+                  : {}),
               });
             } else {
               let streamedText = "";
@@ -1032,6 +1075,12 @@ export function registerVoiceLiveLlmRoute(
                 instructions,
                 input: parsed.input,
                 ...(parsed.sessionKey ? { sessionKey: parsed.sessionKey } : {}),
+                ...(parsed.expectedSessionInstanceId
+                  ? {
+                      expectedSessionInstanceId:
+                        parsed.expectedSessionInstanceId,
+                    }
+                  : {}),
                 timeoutMs: parsed.timeoutMs,
                 signal,
                 onDelta: (chunk) => {
@@ -1052,6 +1101,9 @@ export function registerVoiceLiveLlmRoute(
                 effort: "none",
                 latency_ms: Date.now() - startedAt,
                 stateful_session: result.statefulSession === true,
+                ...(result.statefulSession === true && result.sessionInstanceId
+                  ? { session_instance_id: result.sessionInstanceId }
+                  : {}),
               });
             }
           } catch (error) {
@@ -1068,6 +1120,9 @@ export function registerVoiceLiveLlmRoute(
             finish();
           }
         })();
+      },
+      cancel() {
+        streamCancel.abort();
       },
     });
 

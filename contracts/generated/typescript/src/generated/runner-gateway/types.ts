@@ -274,6 +274,7 @@ export type CapabilityLocalTtsSynthesizeExecute = LocalSkillCommandIdentity & {
   use_gpu?: boolean;
   keep_loaded_seconds?: number;
   instructions?: string;
+  context_id?: string;
 };
 /**
  * Relay one streaming PCM synthesis request to the Computer's localmodels tts sidecar.
@@ -1662,9 +1663,13 @@ export interface ModelInvoke {
    */
   wake_local_model?: boolean;
   /**
-   * Whether the Computer should emit incremental model_invoke.delta frames as reply tokens arrive. Omitted defaults to false; sent only to a Computer release that decodes it.
+   * Whether the Computer should emit incremental model_invoke.delta frames as reply tokens arrive. Omitted defaults to false; sent only to a Computer release that decodes it (0.77.0 and later).
    */
   stream_deltas?: boolean;
+  /**
+   * Optional resident session instance identifier previously returned in ModelInvoked.session_instance_id. When set, the Daemon executes only if the live retained resident session for session_key matches this instance and otherwise fails fast with session_mismatch=true without spawning an empty process. Sent only to Computer 0.77.0 and later.
+   */
+  expected_session_instance_id?: string;
 }
 export interface ModelInvokeFile {
   path: string;
@@ -3582,9 +3587,17 @@ export interface ModelInvoked {
   model?: string;
   runtime_version?: string;
   /**
-   * True when the Runtime executed this call inside a resident stateful session for the requested session_key. Sent only after a runner.welcome whose service_features names model_invoke_delta.
+   * True when the Runtime executed this call inside a resident stateful session for the requested session_key and retained that session for follow-up turns. Sent only after a runner.welcome whose service_features names model_invoke_delta.
    */
   stateful_session?: boolean;
+  /**
+   * Opaque identifier of the live retained resident session instance when stateful_session is true. Sent only after a runner.welcome whose service_features names model_invoke_delta.
+   */
+  session_instance_id?: string;
+  /**
+   * True on a failed outcome when expected_session_instance_id did not match a live retained resident session on the Computer, instructing the caller to re-seed with full history. Sent only after a runner.welcome whose service_features names model_invoke_delta.
+   */
+  session_mismatch?: boolean;
   /**
    * Token counts reported for the call across any outcome that produced usage. When input_includes_cached is true (or on codex/antigravity), input_tokens includes cached_input_tokens and cache_write_input_tokens; when input_includes_cached is absent on claude/pi, input_tokens comes from an older Daemon where cached tokens were excluded. output_tokens includes reasoning_tokens when present. Optional fields input_includes_cached, cache_write_input_tokens, and reasoning_tokens are sent only after a runner.welcome whose service_features names model_invoke_usage_details.
    */

@@ -147,6 +147,8 @@ export class AcousticTurnController {
   #ringWritePos = 0;
 
   #inTurn = false;
+  #turnGeneration = 0;
+  #eotPendingGeneration: number | undefined;
   #lastSpeechSample = 0;
   #latestTranscript = "";
   #hasFreshFinal = false;
@@ -240,6 +242,7 @@ export class AcousticTurnController {
       const eotProbability = this.#awaitingEotProbability;
       const eouWaitMs = this.#awaitingEouWaitMs;
       const eotInferenceMs = this.#awaitingEotInferenceMs;
+      this.#turnGeneration += 1;
       this.#inTurn = false;
       this.#latestTranscript = "";
       this.#hasFreshFinal = false;
@@ -293,6 +296,7 @@ export class AcousticTurnController {
     const eotProbability = this.#awaitingEotProbability;
     const eouWaitMs = this.#awaitingEouWaitMs;
     const eotInferenceMs = this.#awaitingEotInferenceMs;
+    this.#turnGeneration += 1;
     this.#inTurn = false;
     this.#latestTranscript = "";
     this.#hasFreshFinal = false;
@@ -317,6 +321,7 @@ export class AcousticTurnController {
    */
   flushOnMute(): TurnControllerEvent[] {
     if (!this.#inTurn) return [];
+    this.#turnGeneration += 1;
     if (this.#requireFinalForCommit && !this.#hasFreshFinal) {
       if (this.#awaitingTranscript) return [];
       this.#awaitingTranscript = true;
@@ -350,6 +355,7 @@ export class AcousticTurnController {
     if (this.#speculatedTranscript !== undefined) {
       events.push({ type: "speculation_canceled", reason: "reset" });
     }
+    this.#turnGeneration += 1;
     this.#inTurn = false;
     this.#latestTranscript = "";
     this.#hasFreshFinal = false;
@@ -370,6 +376,7 @@ export class AcousticTurnController {
     const events: TurnControllerEvent[] = [];
 
     if (activity.speech) {
+      this.#turnGeneration += 1;
       if (!this.#inTurn) {
         this.#inTurn = true;
         this.#latestTranscript = "";
@@ -394,18 +401,42 @@ export class AcousticTurnController {
       (activity.throughSample - this.#lastSpeechSample) / SAMPLES_PER_MS_16K,
     );
 
-    if (!this.#eotEvaluatedForPause && silenceMs >= this.#preemptSilenceMs) {
-      this.#eotEvaluatedForPause = true;
+    if (
+      !this.#eotEvaluatedForPause &&
+      this.#eotPendingGeneration !== this.#turnGeneration &&
+      silenceMs >= this.#preemptSilenceMs
+    ) {
       if (this.#eotDetector && this.#ringLength > 0) {
+        const generation = this.#turnGeneration;
+        this.#eotPendingGeneration = generation;
         const started = performance.now();
-        this.#eotProbability = await this.#eotDetector.predict(
-          this.#snapshotAudioWindow(),
-        );
+        let predicted: number;
+        try {
+          predicted = await this.#eotDetector.predict(
+            this.#snapshotAudioWindow(),
+          );
+        } finally {
+          if (this.#eotPendingGeneration === generation) {
+            this.#eotPendingGeneration = undefined;
+          }
+        }
+        // Discard stale EOT results when speech resumed, the turn committed,
+        // or the controller was flushed/reset while predict() was awaiting.
+        if (generation !== this.#turnGeneration || !this.#inTurn) {
+          return events;
+        }
+        this.#eotProbability = predicted;
         this.#eotInferenceMs = performance.now() - started;
+        this.#eotEvaluatedForPause = true;
       } else {
         this.#eotProbability = 0.6;
         this.#eotInferenceMs = 0;
+        this.#eotEvaluatedForPause = true;
       }
+    }
+
+    if (!this.#eotEvaluatedForPause) {
+      return events;
     }
 
     const commitTargetMs = this.#resolveCommitSilenceMs(
@@ -445,6 +476,7 @@ export class AcousticTurnController {
       const eotProbability = this.#eotProbability;
       const eotInferenceMs = this.#eotInferenceMs;
       if (transcriptReady) {
+        this.#turnGeneration += 1;
         this.#inTurn = false;
         this.#latestTranscript = "";
         this.#hasFreshFinal = false;
@@ -472,6 +504,7 @@ export class AcousticTurnController {
         }
       } else {
         // Sustained silence with no fresh final transcript from ASR.
+        this.#turnGeneration += 1;
         this.#inTurn = false;
         this.#latestTranscript = "";
         this.#hasFreshFinal = false;

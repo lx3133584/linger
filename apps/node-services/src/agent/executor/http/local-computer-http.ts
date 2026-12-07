@@ -451,6 +451,9 @@ export const createLocalComputerRouteHandlers = (options: {
         ...(body.instructions === undefined
           ? {}
           : { instructions: body.instructions }),
+        ...(body.context_id === undefined
+          ? {}
+          : { contextId: body.context_id }),
         signal: context.req.raw.signal,
       });
       return writeJson(context, 200, {

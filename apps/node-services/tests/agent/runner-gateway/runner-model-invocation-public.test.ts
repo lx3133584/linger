@@ -1857,10 +1857,10 @@ describe("RunnerGateway model invocation", () => {
     }
   });
 
-  it("gates stream_deltas behind 0.75.0 and forwards model_invoke.delta frames to onDelta", async () => {
+  it("gates stream_deltas and expected_session_instance_id behind 0.77.0 and forwards model_invoke.delta frames to onDelta", async () => {
     const current = await connect({
       ...invokingHello(),
-      daemon_version: "0.75.0",
+      daemon_version: "0.77.0",
     });
     try {
       const received: string[] = [];
@@ -1868,6 +1868,8 @@ describe("RunnerGateway model invocation", () => {
         "runner-local",
         request({
           queue: queued("voice_live"),
+          sessionKey: "voice-sess-1",
+          expectedSessionInstanceId: "inst-abc",
           onDelta: (delta) => received.push(delta),
         }),
       );
@@ -1876,6 +1878,7 @@ describe("RunnerGateway model invocation", () => {
       );
       const cmd = sentInvocations(current.peer)[0]!;
       expect(cmd.stream_deltas).toBe(true);
+      expect(cmd.expected_session_instance_id).toBe("inst-abc");
 
       await current.connection.receive({
         type: "model_invoke.delta",
@@ -1901,26 +1904,33 @@ describe("RunnerGateway model invocation", () => {
       current.connection.disconnect();
     }
 
-    const legacy = await connect({
-      ...invokingHello(),
-      daemon_version: "0.74.0",
-    });
-    try {
-      const pending = legacy.gateway.invokeModel(
-        "runner-local",
-        request({
-          queue: queued("voice_live"),
-          onDelta: () => undefined,
-        }),
-      );
-      await vi.waitFor(() =>
-        expect(sentInvocations(legacy.peer)).toHaveLength(1),
-      );
-      expect(sentInvocations(legacy.peer)[0]!.stream_deltas).toBeUndefined();
-      await invoked(legacy.connection, sentInvocations(legacy.peer)[0]!);
-      await pending;
-    } finally {
-      legacy.connection.disconnect();
+    for (const legacyVersion of ["0.74.0", "0.76.0"]) {
+      const legacy = await connect({
+        ...invokingHello(),
+        daemon_version: legacyVersion,
+      });
+      try {
+        const pending = legacy.gateway.invokeModel(
+          "runner-local",
+          request({
+            queue: queued("voice_live"),
+            sessionKey: "voice-sess-1",
+            expectedSessionInstanceId: "inst-abc",
+            onDelta: () => undefined,
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(sentInvocations(legacy.peer)).toHaveLength(1),
+        );
+        expect(sentInvocations(legacy.peer)[0]!.stream_deltas).toBeUndefined();
+        expect(
+          sentInvocations(legacy.peer)[0]!.expected_session_instance_id,
+        ).toBeUndefined();
+        await invoked(legacy.connection, sentInvocations(legacy.peer)[0]!);
+        await pending;
+      } finally {
+        legacy.connection.disconnect();
+      }
     }
   });
 

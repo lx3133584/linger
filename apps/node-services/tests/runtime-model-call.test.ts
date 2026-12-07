@@ -2004,6 +2004,50 @@ describe("Structured model invoke outcomes and interactive-isolated background b
       "none",
     );
   });
+
+  it("propagates sessionInstanceId and maps session_mismatch to non-retryable session_stale", async () => {
+    const piPlacement: ModelPlacement = { ...alice, runtimeType: "pi" };
+    const { modelCall, invokeModel } = setup({ placements: [piPlacement] });
+    invokeModel.mockResolvedValueOnce({
+      outcome: "completed",
+      text: "Hello!",
+      model: "pi-local",
+      stateful_session: true,
+      session_instance_id: "inst_42",
+    });
+
+    const first = await modelCall.text({
+      kind: "voice_live",
+      key: "voice-live:t1",
+      placement: piPlacement,
+      sessionKey: "voice-live:vs_1:0",
+      input: "hi",
+    });
+    expect(first.statefulSession).toBe(true);
+    expect(first.sessionInstanceId).toBe("inst_42");
+
+    invokeModel.mockResolvedValueOnce({
+      outcome: "failed",
+      reason: "resident session evicted",
+      session_mismatch: true,
+    });
+    await expect(
+      modelCall.text({
+        kind: "voice_live",
+        key: "voice-live:t2",
+        placement: piPlacement,
+        sessionKey: "voice-live:vs_1:0",
+        expectedSessionInstanceId: "inst_42",
+        input: "follow up",
+      }),
+    ).rejects.toMatchObject({
+      kind: "session_stale",
+    });
+    expect(invokeModel).toHaveBeenCalledTimes(2);
+    expect(invokeModel.mock.calls[1]![1].expectedSessionInstanceId).toBe(
+      "inst_42",
+    );
+  });
 });
 
 describe("Model call usage accounting", () => {

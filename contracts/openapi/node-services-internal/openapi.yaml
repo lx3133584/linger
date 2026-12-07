@@ -3563,6 +3563,11 @@ components:
           minLength: 1
           maxLength: 200
           description: Optional stateful Runtime thread key reused across Live turns.
+        expected_session_instance_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Optional resident session instance ID required to continue a previously seeded session without amnesia.
         turn_key:
           type: string
           minLength: 1

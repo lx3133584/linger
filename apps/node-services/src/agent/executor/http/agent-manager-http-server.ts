@@ -761,6 +761,7 @@ const modelCallFailures: Record<
   invalid_request: [400, "invalid_model_call"],
   // A yielded attempt runs again, so a caller never receives it.
   yielded: [502, "model_call_failed"],
+  session_stale: [409, "session_stale"],
   failed: [502, "model_call_failed"],
 };
 

@@ -15,6 +15,7 @@ export interface CascadedLlmTurnInput {
   readonly ownerActorId?: string;
   readonly agentActorId?: string;
   readonly sessionKey?: string;
+  readonly expectedSessionInstanceId?: string;
   readonly turnKey: string;
   readonly instructions: string;
   readonly input: string;
@@ -32,6 +33,7 @@ export type CascadedLlmStreamEvent =
       readonly effort?: string;
       readonly latencyMs?: number;
       readonly statefulSession?: boolean;
+      readonly sessionInstanceId?: string;
     }
   | { readonly type: "error"; readonly code: string; readonly message: string };
 
@@ -72,6 +74,11 @@ export function createNodeServicesLiveLlmStreamer(
           ...(input.ownerActorId ? { owner_actor_id: input.ownerActorId } : {}),
           ...(input.agentActorId ? { agent_actor_id: input.agentActorId } : {}),
           ...(input.sessionKey ? { session_key: input.sessionKey } : {}),
+          ...(input.expectedSessionInstanceId
+            ? {
+                expected_session_instance_id: input.expectedSessionInstanceId,
+              }
+            : {}),
           turn_key: input.turnKey,
           instructions: input.instructions,
           input: input.input,
@@ -91,10 +98,42 @@ export function createNodeServicesLiveLlmStreamer(
       },
     );
     if (!response.ok || !response.body) {
+      let code = `live_llm_http_${response.status}`;
+      let message = `Live LLM endpoint returned HTTP ${response.status}`;
+      if (!response.ok) {
+        try {
+          const text = await response.text();
+          if (text) {
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            const nested =
+              parsed.error && typeof parsed.error === "object"
+                ? (parsed.error as Record<string, unknown>)
+                : undefined;
+            const extractedCode =
+              typeof nested?.code === "string"
+                ? nested.code
+                : typeof parsed.code === "string"
+                  ? parsed.code
+                  : undefined;
+            const extractedMessage =
+              typeof nested?.message === "string"
+                ? nested.message
+                : typeof parsed.message === "string"
+                  ? parsed.message
+                  : undefined;
+            if (extractedCode) code = extractedCode;
+            if (extractedMessage) message = extractedMessage;
+          }
+        } catch {
+          await response.body?.cancel().catch(() => undefined);
+        }
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+      }
       yield {
         type: "error",
-        code: `live_llm_http_${response.status}`,
-        message: `Live LLM endpoint returned HTTP ${response.status}`,
+        code,
+        message,
       };
       return;
     }
@@ -177,6 +216,9 @@ function parseSseBlock(block: string): CascadedLlmStreamEvent | undefined {
           : {}),
         ...(typeof payload.stateful_session === "boolean"
           ? { statefulSession: payload.stateful_session }
+          : {}),
+        ...(typeof payload.session_instance_id === "string"
+          ? { sessionInstanceId: payload.session_instance_id }
           : {}),
       };
     case "error":

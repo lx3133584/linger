@@ -78,12 +78,13 @@ type ClaudeModelRuntime struct {
 
 // ClaudeModelCall is one turn in a resident Claude model session.
 type ClaudeModelCall struct {
-	Session        string
-	Instructions   string
-	Input          string
-	OutputSchema   json.RawMessage
-	Effort         string
-	MaxOutputChars int
+	Session                   string
+	ExpectedSessionInstanceID string
+	Instructions              string
+	Input                     string
+	OutputSchema              json.RawMessage
+	Effort                    string
+	MaxOutputChars            int
 	// OnDelta, when non-nil, receives streamed reply chunks as Claude emits them.
 	OnDelta func(string)
 }
@@ -91,13 +92,15 @@ type ClaudeModelCall struct {
 // ClaudeModelAnswer is the final message of a Claude session turn and its
 // per-turn token usage.
 type ClaudeModelAnswer struct {
-	Text        string
-	Model       string
-	Input       int64
-	CachedInput int64
-	CacheWrite  int64
-	Output      int64
-	Reasoning   int64
+	Text              string
+	Model             string
+	Input             int64
+	CachedInput       int64
+	CacheWrite        int64
+	Output            int64
+	Reasoning         int64
+	SessionRetained   bool
+	SessionInstanceID string
 }
 
 // ClaudeModelSessions manages resident headless `claude -p` processes
@@ -125,6 +128,7 @@ type ClaudeModelSessions struct {
 
 type claudeModelSession struct {
 	key        string
+	instanceID string
 	signature  string
 	structured bool
 	opTemp     *localworkspace.OperationTemp
@@ -205,6 +209,13 @@ func (s *ClaudeModelSessions) Run(
 		toStop = append(toStop, existing)
 		existing = nil
 	}
+	if call.ExpectedSessionInstanceID != "" && (existing == nil || existing.instanceID != call.ExpectedSessionInstanceID) {
+		s.mu.Unlock()
+		for _, victim := range toStop {
+			victim.stop()
+		}
+		return ClaudeModelAnswer{}, ErrModelSessionMismatch
+	}
 	if existing == nil && len(s.sessions) >= s.maxProcs() {
 		victim := s.oldestIdleLocked()
 		if victim == nil {
@@ -253,6 +264,7 @@ func (s *ClaudeModelSessions) Run(
 		}
 		s.mu.Lock()
 		if s.sessions[call.Session] == placeholder {
+			started.instanceID = newModelSessionInstanceID()
 			started.busy = true
 			s.sessions[call.Session] = started
 			sess = started
@@ -274,9 +286,17 @@ func (s *ClaudeModelSessions) Run(
 	s.mu.Lock()
 	sess.busy = false
 	sess.lastUsed = time.Now()
-	if (err != nil || totalInput >= s.maxInput() || sess.proc.gone()) && s.sessions[call.Session] == sess {
+	shouldRetire := err != nil ||
+		strings.TrimSpace(answer.Text) == "" ||
+		totalInput >= s.maxInput() ||
+		sess.proc.gone()
+	if shouldRetire && s.sessions[call.Session] == sess {
 		delete(s.sessions, call.Session)
 		retire = sess
+	}
+	answer.SessionRetained = !shouldRetire && s.sessions[call.Session] == sess
+	if answer.SessionRetained {
+		answer.SessionInstanceID = sess.instanceID
 	}
 	s.armIdleLocked()
 	s.mu.Unlock()
@@ -630,47 +650,10 @@ func (p *claudeModelProcess) release() {
 	})
 }
 
-type claudeSessionResult struct {
-	IsError          bool            `json:"is_error"`
-	TerminalReason   string          `json:"terminal_reason"`
-	APIErrorStatus   float64         `json:"api_error_status"`
-	Result           string          `json:"result"`
-	StructuredOutput json.RawMessage `json:"structured_output"`
-	Usage            *struct {
-		InputTokens              int64 `json:"input_tokens"`
-		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-		OutputTokens             int64 `json:"output_tokens"`
-		ReasoningTokens          int64 `json:"reasoning_tokens"`
-		ThinkingTokens           int64 `json:"thinking_tokens"`
-		OutputTokensDetails      *struct {
-			ThinkingTokens int64 `json:"thinking_tokens"`
-		} `json:"output_tokens_details"`
-	} `json:"usage"`
-	ModelUsage map[string]json.RawMessage `json:"modelUsage"`
-}
-
-func (r claudeSessionResult) singleModel() string {
-	if len(r.ModelUsage) != 1 {
-		return ""
-	}
-	for model := range r.ModelUsage {
-		return model
-	}
-	return ""
-}
-
-type claudeSessionBlockState struct {
-	blockType   string
-	toolName    string
-	jsonStarted bool
-	nonJSONText bool
-}
-
 type claudeSessionTurnStream struct {
 	streamed    string
 	overflowed  bool
-	finalResult *claudeSessionResult
+	finalResult *ClaudeStreamResult
 }
 
 func readClaudeSessionStreamLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
@@ -699,12 +682,11 @@ func readClaudeSessionTurnStream(
 	onOverflow func(),
 ) claudeSessionTurnStream {
 	var (
-		out                    claudeSessionTurnStream
-		streamed               strings.Builder
-		streamRunes            int
-		blankRun               int
-		blocks                 = map[int]*claudeSessionBlockState{}
-		sawStructuredToolDelta bool
+		out         claudeSessionTurnStream
+		streamed    strings.Builder
+		streamRunes int
+		blankRun    int
+		parser      = NewClaudeStreamParser(structured)
 	)
 	for {
 		line, oversized, readErr := readClaudeSessionStreamLine(reader, claudeModelSessionMaxLineBytes)
@@ -713,51 +695,35 @@ func readClaudeSessionTurnStream(
 			onOverflow()
 			break
 		}
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			var envelope struct {
-				Type            string          `json:"type"`
-				ParentToolUseID string          `json:"parent_tool_use_id"`
-				Event           json.RawMessage `json:"event"`
-			}
-			if json.Unmarshal(trimmed, &envelope) == nil {
-				switch envelope.Type {
-				case "result":
-					var res claudeSessionResult
-					if json.Unmarshal(trimmed, &res) == nil {
-						out.finalResult = &res
-					}
-				case "stream_event":
-					if envelope.ParentToolUseID == "" && len(envelope.Event) > 0 {
-						delta := extractClaudeSessionDelta(envelope.Event, structured, blocks, &sawStructuredToolDelta)
-						if delta != "" {
-							remaining := claudeModelSessionMaxBuffer - streamed.Len()
-							if len(delta) > remaining {
-								if remaining > 0 {
-									streamed.WriteString(delta[:remaining])
-								}
-								out.overflowed = true
-							} else {
-								streamed.WriteString(delta)
-							}
-							streamRunes += utf8.RuneCountInString(delta)
-							for _, r := range delta {
-								if unicode.IsSpace(r) {
-									blankRun++
-								} else {
-									blankRun = 0
-								}
-							}
-							if blankRun >= claudeModelSessionBlankRun || (maxOutputChars > 0 && streamRunes > maxOutputChars) {
-								out.overflowed = true
-							}
-							if out.overflowed {
-								onOverflow()
-							} else if onDelta != nil {
-								onDelta(delta)
-							}
-						}
-					}
+		delta, res := parser.ObserveLine(line)
+		if res != nil {
+			out.finalResult = res
+		}
+		if delta != "" {
+			remaining := claudeModelSessionMaxBuffer - streamed.Len()
+			if len(delta) > remaining {
+				if remaining > 0 {
+					streamed.WriteString(delta[:remaining])
 				}
+				out.overflowed = true
+			} else {
+				streamed.WriteString(delta)
+			}
+			streamRunes += utf8.RuneCountInString(delta)
+			for _, r := range delta {
+				if unicode.IsSpace(r) {
+					blankRun++
+				} else {
+					blankRun = 0
+				}
+			}
+			if blankRun >= claudeModelSessionBlankRun || (maxOutputChars > 0 && streamRunes > maxOutputChars) {
+				out.overflowed = true
+			}
+			if out.overflowed {
+				onOverflow()
+			} else if onDelta != nil {
+				onDelta(delta)
 			}
 		}
 		if out.overflowed || out.finalResult != nil || readErr != nil {
@@ -766,93 +732,6 @@ func readClaudeSessionTurnStream(
 	}
 	out.streamed = streamed.String()
 	return out
-}
-
-func extractClaudeSessionDelta(
-	raw json.RawMessage,
-	structured bool,
-	blocks map[int]*claudeSessionBlockState,
-	sawStructuredToolDelta *bool,
-) string {
-	var event struct {
-		Type         string `json:"type"`
-		Index        int    `json:"index"`
-		ContentBlock *struct {
-			Type string `json:"type"`
-			Name string `json:"name"`
-		} `json:"content_block"`
-		Delta *struct {
-			Type        string `json:"type"`
-			Text        string `json:"text"`
-			PartialJSON string `json:"partial_json"`
-		} `json:"delta"`
-	}
-	if json.Unmarshal(raw, &event) != nil {
-		return ""
-	}
-	switch event.Type {
-	case "content_block_start":
-		if event.ContentBlock != nil {
-			blocks[event.Index] = &claudeSessionBlockState{
-				blockType: event.ContentBlock.Type,
-				toolName:  event.ContentBlock.Name,
-			}
-		}
-		return ""
-	case "content_block_stop":
-		delete(blocks, event.Index)
-		return ""
-	case "content_block_delta":
-		if event.Delta == nil {
-			return ""
-		}
-		block := blocks[event.Index]
-		if structured {
-			switch event.Delta.Type {
-			case "input_json_delta":
-				if event.Delta.PartialJSON == "" {
-					return ""
-				}
-				if block != nil && block.blockType == "tool_use" && block.toolName != "" && block.toolName != "StructuredOutput" {
-					return ""
-				}
-				*sawStructuredToolDelta = true
-				return event.Delta.PartialJSON
-			case "text_delta":
-				if event.Delta.Text == "" || *sawStructuredToolDelta {
-					return ""
-				}
-				if block == nil {
-					block = &claudeSessionBlockState{blockType: "text"}
-					blocks[event.Index] = block
-				}
-				if block.nonJSONText {
-					return ""
-				}
-				if block.jsonStarted {
-					return event.Delta.Text
-				}
-				trimmed := strings.TrimLeft(event.Delta.Text, " \t\r\n")
-				if trimmed == "" {
-					return ""
-				}
-				if trimmed[0] == '{' {
-					block.jsonStarted = true
-					return trimmed
-				}
-				block.nonJSONText = true
-				return ""
-			default:
-				return ""
-			}
-		}
-		if event.Delta.Type == "text_delta" {
-			return event.Delta.Text
-		}
-		return ""
-	default:
-		return ""
-	}
 }
 
 func (s *claudeModelSession) runTurn(ctx context.Context, call ClaudeModelCall) (ClaudeModelAnswer, int64, error) {
@@ -881,25 +760,17 @@ func (s *claudeModelSession) runTurn(ctx context.Context, call ClaudeModelCall) 
 	answer := ClaudeModelAnswer{Model: s.model}
 	var totalInput int64
 	if turnStream.finalResult != nil {
-		if m := turnStream.finalResult.singleModel(); m != "" {
+		if m := turnStream.finalResult.SingleModel(); m != "" {
 			s.model = m
 			answer.Model = m
 		}
-		if u := turnStream.finalResult.Usage; u != nil {
-			input := max(u.InputTokens, 0)
-			cacheRead := max(u.CacheReadInputTokens, 0)
-			cacheWrite := max(u.CacheCreationInputTokens, 0)
-			output := max(u.OutputTokens, 0)
-			var detailThinking int64
-			if u.OutputTokensDetails != nil {
-				detailThinking = max(u.OutputTokensDetails.ThinkingTokens, 0)
-			}
-			totalInput = input + cacheRead + cacheWrite
-			answer.Input = totalInput
-			answer.CachedInput = cacheRead
+		if input, cached, cacheWrite, output, reasoning, ok := turnStream.finalResult.UsageTotals(); ok {
+			totalInput = input
+			answer.Input = input
+			answer.CachedInput = cached
 			answer.CacheWrite = cacheWrite
 			answer.Output = output
-			answer.Reasoning = min(max(u.ReasoningTokens, u.ThinkingTokens, detailThinking, 0), output)
+			answer.Reasoning = reasoning
 		}
 	}
 

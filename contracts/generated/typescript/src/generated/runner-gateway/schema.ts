@@ -5504,6 +5504,11 @@ export const runnerGatewayEnvelopeSchema = {
               type: "string",
               maxLength: 1000,
             },
+            context_id: {
+              type: "string",
+              minLength: 1,
+              maxLength: 128,
+            },
           },
         },
       ],
@@ -7673,8 +7678,15 @@ export const runnerGatewayEnvelopeSchema = {
         },
         stream_deltas: {
           description:
-            "Whether the Computer should emit incremental model_invoke.delta frames as reply tokens arrive. Omitted defaults to false; sent only to a Computer release that decodes it.",
+            "Whether the Computer should emit incremental model_invoke.delta frames as reply tokens arrive. Omitted defaults to false; sent only to a Computer release that decodes it (0.77.0 and later).",
           type: "boolean",
+        },
+        expected_session_instance_id: {
+          description:
+            "Optional resident session instance identifier previously returned in ModelInvoked.session_instance_id. When set, the Daemon executes only if the live retained resident session for session_key matches this instance and otherwise fails fast with session_mismatch=true without spawning an empty process. Sent only to Computer 0.77.0 and later.",
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
         },
       },
     },
@@ -7800,7 +7812,19 @@ export const runnerGatewayEnvelopeSchema = {
         },
         stateful_session: {
           description:
-            "True when the Runtime executed this call inside a resident stateful session for the requested session_key. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
+            "True when the Runtime executed this call inside a resident stateful session for the requested session_key and retained that session for follow-up turns. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
+          type: "boolean",
+        },
+        session_instance_id: {
+          description:
+            "Opaque identifier of the live retained resident session instance when stateful_session is true. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        session_mismatch: {
+          description:
+            "True on a failed outcome when expected_session_instance_id did not match a live retained resident session on the Computer, instructing the caller to re-seed with full history. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
           type: "boolean",
         },
         usage: {

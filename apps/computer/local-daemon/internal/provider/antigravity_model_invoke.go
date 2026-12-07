@@ -164,13 +164,14 @@ func (m ModelInvoker) antigravitySessionInvoke(
 		Root:            sessions.Root,
 		AuthFingerprint: localworkspace.AntigravityAuthFingerprint(environment),
 	}, native.AntigravityModelCall{
-		Session:        request.SessionKey,
-		Instructions:   request.Instructions,
-		Input:          request.Input,
-		OutputSchema:   schema,
-		Effort:         effort,
-		MaxOutputChars: request.MaxOutputChars,
-		OnDelta:        request.OnDelta,
+		Session:                   request.SessionKey,
+		ExpectedSessionInstanceID: request.ExpectedSessionInstanceID,
+		Instructions:              request.Instructions,
+		Input:                     request.Input,
+		OutputSchema:              schema,
+		Effort:                    effort,
+		MaxOutputChars:            request.MaxOutputChars,
+		OnDelta:                   request.OnDelta,
 	})
 	model := cmp.Or(answer.Model, requestedModel, installed.DefaultModel)
 	answerOut := max(answer.Output, 0)
@@ -182,6 +183,12 @@ func (m ModelInvoker) antigravitySessionInvoke(
 		ReasoningTokens:       min(max(answer.Reasoning, 0), answerOut),
 	}
 	switch {
+	case errors.Is(err, native.ErrModelSessionMismatch):
+		return ModelInvokeResult{
+			Outcome:         ModelInvokeFailed,
+			Reason:          "Resident model session is no longer active",
+			SessionMismatch: true,
+		}, true
 	case errors.Is(err, native.ErrAntigravityModelSessionBusy):
 		return ModelInvokeResult{}, false
 	case errors.Is(err, native.ErrAntigravityModelOutputLimit):
@@ -216,11 +223,12 @@ func (m ModelInvoker) antigravitySessionInvoke(
 		}, true
 	}
 	return ModelInvokeResult{
-		Outcome:         ModelInvokeCompleted,
-		Text:            answer.Text,
-		Model:           model,
-		Usage:           nonZeroModelInvokeUsage(answerUsage),
-		StatefulSession: true,
+		Outcome:           ModelInvokeCompleted,
+		Text:              answer.Text,
+		Model:             model,
+		Usage:             nonZeroModelInvokeUsage(answerUsage),
+		StatefulSession:   answer.SessionRetained,
+		SessionInstanceID: answer.SessionInstanceID,
 	}, true
 }
 

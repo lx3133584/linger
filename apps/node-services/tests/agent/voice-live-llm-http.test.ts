@@ -597,4 +597,104 @@ describe("recoverVoiceLiveTurnOutput", () => {
       ),
     ).toBeUndefined();
   });
+
+  it("preserves sessionKey and expectedSessionInstanceId on :retry1 when attempt 1 stayed stateful", async () => {
+    const callSpy = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "empty object", {
+          output: "{}",
+          model: "localmodels-byok/inkling-2-mini",
+          statefulSession: true,
+          sessionInstanceId: "inst-live-1",
+        }),
+      )
+      .mockResolvedValueOnce({
+        model: "localmodels-byok/inkling-2-mini",
+        statefulSession: true,
+        sessionInstanceId: "inst-live-1",
+        output: {
+          speech: "Sure, sending it now.",
+          tool_calls: [],
+        },
+      });
+    const app = createApp({
+      call: callSpy,
+      text: vi.fn(),
+    } as unknown as ModelCall);
+
+    const response = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant_1",
+        owner_actor_id: "human_1",
+        session_key: "live-sess-1",
+        expected_session_instance_id: "inst-live-1",
+        turn_key: "turn_2",
+        instructions: "Be brief.",
+        input: "USER: Yes, send it",
+        tools: [
+          {
+            name: "recall_memory",
+            description: "Recall memory",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      }),
+    });
+
+    const body = await response.text();
+    expect(body).toContain("Sure, sending it now.");
+    expect(body).toContain('"session_instance_id":"inst-live-1"');
+    expect(callSpy).toHaveBeenCalledTimes(2);
+    expect(callSpy.mock.calls[1]![0]).toMatchObject({
+      key: "turn_2:retry1",
+      sessionKey: "live-sess-1",
+      expectedSessionInstanceId: "inst-live-1",
+    });
+  });
+
+  it("aborts modelCall when the SSE response body stream is canceled directly", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const callSpy = vi.fn().mockImplementation(
+      (req: { readonly signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = req.signal;
+          req.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("aborted")),
+            { once: true },
+          );
+        }),
+    );
+    const app = createApp({
+      call: callSpy,
+      text: vi.fn(),
+    } as unknown as ModelCall);
+
+    const response = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant_1",
+        owner_actor_id: "human_1",
+        turn_key: "turn_cancel",
+        instructions: "Be brief.",
+        input: "Hello",
+        tools: [
+          {
+            name: "recall_memory",
+            description: "Recall memory",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      }),
+    });
+
+    await vi.waitFor(() => expect(capturedSignal).toBeDefined());
+    expect(capturedSignal?.aborted).toBe(false);
+    await response.body?.cancel();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
 });

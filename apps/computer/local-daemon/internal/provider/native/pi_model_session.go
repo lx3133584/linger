@@ -69,13 +69,14 @@ type PiModelRuntime struct {
 
 // PiModelCall is one turn in a resident Pi model session.
 type PiModelCall struct {
-	Session            string
-	Instructions       string
-	Input              string
-	OutputSchema       json.RawMessage
-	PiNativeJSONSchema bool
-	Effort             string
-	MaxOutputChars     int
+	Session                   string
+	ExpectedSessionInstanceID string
+	Instructions              string
+	Input                     string
+	OutputSchema              json.RawMessage
+	PiNativeJSONSchema        bool
+	Effort                    string
+	MaxOutputChars            int
 	// OnDelta, when non-nil, receives streamed reply chunks as Pi emits them.
 	OnDelta func(string)
 }
@@ -83,14 +84,15 @@ type PiModelCall struct {
 // PiModelAnswer is the final message of a Pi session turn and its per-turn
 // token usage.
 type PiModelAnswer struct {
-	Text            string
-	Model           string
-	Input           int64
-	CachedInput     int64
-	CacheWrite      int64
-	Output          int64
-	Reasoning       int64
-	SessionRetained bool
+	Text              string
+	Model             string
+	Input             int64
+	CachedInput       int64
+	CacheWrite        int64
+	Output            int64
+	Reasoning         int64
+	SessionRetained   bool
+	SessionInstanceID string
 }
 
 // PiModelSessions manages resident tool-free `pi --mode rpc --no-session --no-tools`
@@ -117,6 +119,7 @@ type PiModelSessions struct {
 
 type piModelSession struct {
 	key           string
+	instanceID    string
 	signature     string
 	opTemp        *localworkspace.OperationTemp
 	proc          *piProcess
@@ -213,6 +216,13 @@ func (s *PiModelSessions) Run(
 		toStop = append(toStop, existing)
 		existing = nil
 	}
+	if call.ExpectedSessionInstanceID != "" && (existing == nil || existing.instanceID != call.ExpectedSessionInstanceID) {
+		s.mu.Unlock()
+		for _, victim := range toStop {
+			victim.stop()
+		}
+		return PiModelAnswer{}, ErrModelSessionMismatch
+	}
 	if existing == nil && len(s.sessions) >= s.maxProcs() {
 		victim := s.oldestIdleLocked()
 		if victim == nil {
@@ -261,6 +271,7 @@ func (s *PiModelSessions) Run(
 		}
 		s.mu.Lock()
 		if s.sessions[call.Session] == placeholder {
+			started.instanceID = newModelSessionInstanceID()
 			started.busy = true
 			s.sessions[call.Session] = started
 			sess = started
@@ -291,6 +302,9 @@ func (s *PiModelSessions) Run(
 		retire = sess
 	}
 	answer.SessionRetained = !shouldRetire && s.sessions[call.Session] == sess
+	if answer.SessionRetained {
+		answer.SessionInstanceID = sess.instanceID
+	}
 	s.armIdleLocked()
 	s.mu.Unlock()
 

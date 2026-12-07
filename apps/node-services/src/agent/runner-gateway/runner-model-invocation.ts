@@ -54,6 +54,7 @@ export interface RunnerModelInvokeRequest {
   readonly outputSchema?: ModelInvoke["output_schema"];
   readonly workspaceFiles?: ModelInvoke["workspace_files"];
   readonly sessionKey?: ModelInvoke["session_key"];
+  readonly expectedSessionInstanceId?: ModelInvoke["expected_session_instance_id"];
   readonly timeoutMs: number;
   readonly maxOutputChars?: ModelInvoke["max_output_chars"];
   readonly callLease?: ModelLease;
@@ -319,9 +320,14 @@ export class RunnerModelInvocation {
       computerId,
       connectionEpoch,
     );
+    const supportsDeltaFields = connections.supportsModelInvokeDelta(
+      computerId,
+      connectionEpoch,
+    );
     const includeStreamDeltas =
-      request.onDelta !== undefined &&
-      connections.supportsModelInvokeDelta(computerId, connectionEpoch);
+      request.onDelta !== undefined && supportsDeltaFields;
+    const includeExpectedSessionInstance =
+      request.expectedSessionInstanceId !== undefined && supportsDeltaFields;
     const reasoningEffort =
       request.reasoningEffort === "none" &&
       !connections.supportsModelInvokeNoneEffort(computerId, connectionEpoch)
@@ -349,6 +355,9 @@ export class RunnerModelInvocation {
         ? { workspace_files: request.workspaceFiles }
         : {}),
       ...(request.sessionKey ? { session_key: request.sessionKey } : {}),
+      ...(includeExpectedSessionInstance
+        ? { expected_session_instance_id: request.expectedSessionInstanceId }
+        : {}),
       ...(includeWakeLocalModel ? { wake_local_model: wakeLocalModel } : {}),
       ...(includeStreamDeltas ? { stream_deltas: true } : {}),
       timeout_ms: request.timeoutMs,

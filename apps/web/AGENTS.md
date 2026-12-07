@@ -254,7 +254,7 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   `local_speech_enabled: true`; otherwise Settings › Voice is cloud setup,
   language and microphone only. Every `useVoiceMediaPolicy` reader and the
   voice backend (`VoiceBackendController`) read the policy again on its
-  Tenant's `computers` and `local-speech` hints and on a stream resync, and a
+  Tenant's `computers`, `local-speech`, and `local-tts` hints and on a stream resync, and a
   Voice Mode, Meetings, or Pocket Notes dictation click whose policy offers no
   voice reads it again and, while the saved choice is local speech, waits up
   to 15 seconds for the Computer to report it (the control's hint or status

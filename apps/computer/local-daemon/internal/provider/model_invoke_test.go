@@ -568,17 +568,17 @@ func TestModelInvokerRejectsUnsupportedOrMissingRuntimes(t *testing.T) {
 }
 
 func TestClaudeInvokeOutputReadsStructuredResultAndUsage(t *testing.T) {
-	var output claudeInvokeOutput
+	var output native.ClaudeStreamResult
 	encoded := `{"type":"result","is_error":false,"result":"","structured_output":{"answer":"ok"},` +
 		`"usage":{"input_tokens":30,"cache_read_input_tokens":5,"output_tokens":4},"modelUsage":{"claude-fixture":{}}}`
 	if err := json.Unmarshal([]byte(encoded), &output); err != nil {
 		t.Fatal(err)
 	}
-	if string(output.StructuredOutput) != `{"answer":"ok"}` || output.model() != "claude-fixture" ||
-		*output.usage() != (ModelInvokeUsage{InputTokens: 35, CachedInputTokens: 5, OutputTokens: 4}) {
+	if string(output.StructuredOutput) != `{"answer":"ok"}` || output.SingleModel() != "claude-fixture" ||
+		*claudeStreamResultUsage(output) != (ModelInvokeUsage{InputTokens: 35, CachedInputTokens: 5, OutputTokens: 4}) {
 		t.Fatalf("output = %+v", output)
 	}
-	var detailed claudeInvokeOutput
+	var detailed native.ClaudeStreamResult
 	detailedJSON := `{"type":"result","is_error":true,"result":"context exhausted","terminal_reason":"prompt_too_long",` +
 		`"usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":50,"output_tokens":30,"reasoning_tokens":12},` +
 		`"modelUsage":{"claude-sonnet-4-6":{}}}`
@@ -592,8 +592,8 @@ func TestClaudeInvokeOutputReadsStructuredResultAndUsage(t *testing.T) {
 		OutputTokens:          30,
 		ReasoningTokens:       12,
 	}
-	if detailed.model() != "claude-sonnet-4-6" || detailed.usage() == nil || *detailed.usage() != wantDetailed {
-		t.Fatalf("detailed usage = %+v, want %+v", detailed.usage(), wantDetailed)
+	if detailed.SingleModel() != "claude-sonnet-4-6" || claudeStreamResultUsage(detailed) == nil || *claudeStreamResultUsage(detailed) != wantDetailed {
+		t.Fatalf("detailed usage = %+v, want %+v", claudeStreamResultUsage(detailed), wantDetailed)
 	}
 	failed := classifyModelInvokeFailure(context.Background(), context.Background(), errors.New("exit status 1"), "", "Not logged in · Please run /login")
 	if failed.Outcome != ModelInvokeAuthRequired {

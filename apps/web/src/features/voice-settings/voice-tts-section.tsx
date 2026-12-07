@@ -762,6 +762,8 @@ export function VoiceTtsSection({
   useEffect(() => {
     if (
       !localSpeech ||
+      !ttsPreference ||
+      liveActive ||
       engine !== "local" ||
       !library.canAct ||
       !computerId ||
@@ -787,6 +789,7 @@ export function VoiceTtsSection({
     computerId,
     engine,
     library.canAct,
+    liveActive,
     localSpeech,
     selectedModelHasError,
     selectedModelId,
@@ -794,6 +797,7 @@ export function VoiceTtsSection({
     settings.tts_coexist_policy,
     settings.use_gpu,
     tenantId,
+    ttsPreference,
   ]);
 
   const staticPreviewUrl =

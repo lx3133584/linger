@@ -73,11 +73,12 @@ type CodexModelRuntime struct {
 
 // CodexModelCall is one structured call in a session.
 type CodexModelCall struct {
-	Session      string
-	Instructions string
-	Input        string
-	OutputSchema json.RawMessage
-	Effort       string
+	Session                   string
+	ExpectedSessionInstanceID string
+	Instructions              string
+	Input                     string
+	OutputSchema              json.RawMessage
+	Effort                    string
 	// MaxOutputChars interrupts the turn once its streamed reply passes this
 	// many characters; zero is no cap.
 	MaxOutputChars int
@@ -89,13 +90,15 @@ type CodexModelCall struct {
 // CodexModelAnswer is the final message of a session call and the token
 // usage of its one request.
 type CodexModelAnswer struct {
-	Text        string
-	Model       string
-	Input       int64
-	CachedInput int64
-	CacheWrite  int64
-	Output      int64
-	Reasoning   int64
+	Text              string
+	Model             string
+	Input             int64
+	CachedInput       int64
+	CacheWrite        int64
+	Output            int64
+	Reasoning         int64
+	SessionRetained   bool
+	SessionInstanceID string
 }
 
 // CodexModelSessions runs the model calls that name a session on one Codex
@@ -122,10 +125,11 @@ type CodexModelSessions struct {
 }
 
 type codexModelThread struct {
-	server *codexModelServer
-	id     string
-	model  string
-	busy   bool
+	server     *codexModelServer
+	instanceID string
+	id         string
+	model      string
+	busy       bool
 }
 
 // Run answers one call in its session's thread, starting the process and the
@@ -133,11 +137,19 @@ type codexModelThread struct {
 // session starts a new one.
 func (s *CodexModelSessions) Run(ctx context.Context, runtime CodexModelRuntime, call CodexModelCall) (CodexModelAnswer, error) {
 	key := codexModelThreadKey(call)
+	identity := strings.Join([]string{runtime.Executable, runtime.Version, runtime.Environment["CODEX_HOME"], runtime.Model}, "\x00")
 	s.mu.Lock()
 	thread := s.threads[key]
 	if thread != nil && thread.busy {
 		s.mu.Unlock()
 		return CodexModelAnswer{}, ErrCodexModelSessionBusy
+	}
+	if call.ExpectedSessionInstanceID != "" {
+		serverAlive := s.server != nil && s.server.identity == identity && !s.server.gone()
+		if !serverAlive || thread == nil || thread.server != s.server || thread.instanceID != call.ExpectedSessionInstanceID {
+			s.mu.Unlock()
+			return CodexModelAnswer{}, ErrModelSessionMismatch
+		}
 	}
 	s.stopIdleLocked()
 	server, err := s.serverLocked(ctx, runtime)
@@ -147,7 +159,7 @@ func (s *CodexModelSessions) Run(ctx context.Context, runtime CodexModelRuntime,
 		return CodexModelAnswer{}, err
 	}
 	if thread == nil || thread.server != server {
-		thread = &codexModelThread{server: server}
+		thread = &codexModelThread{server: server, instanceID: newModelSessionInstanceID()}
 		s.threads[key] = thread
 	}
 	thread.busy = true
@@ -157,11 +169,16 @@ func (s *CodexModelSessions) Run(ctx context.Context, runtime CodexModelRuntime,
 
 	s.mu.Lock()
 	thread.busy = false
-	if (err != nil || answer.Input >= s.maxInput()) && s.threads[key] == thread {
+	shouldRetire := err != nil || answer.Input >= s.maxInput() || server.gone()
+	if shouldRetire && s.threads[key] == thread {
 		delete(s.threads, key)
 		if thread.id != "" && !server.gone() {
 			go server.unsubscribe(thread.id)
 		}
+	}
+	answer.SessionRetained = !shouldRetire && s.threads[key] == thread
+	if answer.SessionRetained {
+		answer.SessionInstanceID = thread.instanceID
 	}
 	s.armIdleLocked()
 	s.mu.Unlock()

@@ -3736,9 +3736,12 @@ type UpdateDocumentBlockSemanticOperation struct {
 // VoiceLiveLlmStreamRequest defines model for VoiceLiveLlmStreamRequest.
 type VoiceLiveLlmStreamRequest struct {
 	AgentActorId *string `json:"agent_actor_id,omitempty"`
-	Input        string  `json:"input"`
-	Instructions string  `json:"instructions"`
-	OwnerActorId *string `json:"owner_actor_id,omitempty"`
+
+	// ExpectedSessionInstanceId Optional resident session instance ID required to continue a previously seeded session without amnesia.
+	ExpectedSessionInstanceId *string `json:"expected_session_instance_id,omitempty"`
+	Input                     string  `json:"input"`
+	Instructions              string  `json:"instructions"`
+	OwnerActorId              *string `json:"owner_actor_id,omitempty"`
 
 	// SessionKey Optional stateful Runtime thread key reused across Live turns.
 	SessionKey *string                       `json:"session_key,omitempty"`

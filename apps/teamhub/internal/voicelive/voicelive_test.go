@@ -373,3 +373,22 @@ func TestCascadedInstructionsPreferDirectLookupsOverStartTask(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveEngineFromSpeechConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"empty defaults to xai", "", "xai"},
+		{"malformed defaults to xai", "{bad json", "xai"},
+		{"explicit xai", `{"provider":"local","live_engine":"xai"}`, "xai"},
+		{"explicit cascaded", `{"provider":"local","live_engine":"cascaded"}`, "cascaded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := liveEngineFromSpeechConfig([]byte(tc.raw)); got != tc.want {
+				t.Fatalf("liveEngineFromSpeechConfig(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

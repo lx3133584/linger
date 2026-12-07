@@ -50,19 +50,20 @@ type modelInvoke struct {
 }
 
 type modelInvokeRequest struct {
-	InvokeID        string                     `json:"invoke_id"`
-	Model           string                     `json:"model"`
-	Mode            string                     `json:"mode"`
-	ReasoningEffort string                     `json:"reasoning_effort"`
-	Instructions    string                     `json:"instructions"`
-	Input           string                     `json:"input"`
-	OutputSchema    json.RawMessage            `json:"output_schema"`
-	WorkspaceFiles  []provider.ModelInvokeFile `json:"workspace_files"`
-	TimeoutMS       int64                      `json:"timeout_ms"`
-	MaxOutputChars  int                        `json:"max_output_chars"`
-	SessionKey      string                     `json:"session_key"`
-	WakeLocalModel  *bool                      `json:"wake_local_model,omitempty"`
-	StreamDeltas    bool                       `json:"stream_deltas,omitempty"`
+	InvokeID                  string                     `json:"invoke_id"`
+	Model                     string                     `json:"model"`
+	Mode                      string                     `json:"mode"`
+	ReasoningEffort           string                     `json:"reasoning_effort"`
+	Instructions              string                     `json:"instructions"`
+	Input                     string                     `json:"input"`
+	OutputSchema              json.RawMessage            `json:"output_schema"`
+	WorkspaceFiles            []provider.ModelInvokeFile `json:"workspace_files"`
+	TimeoutMS                 int64                      `json:"timeout_ms"`
+	MaxOutputChars            int                        `json:"max_output_chars"`
+	SessionKey                string                     `json:"session_key"`
+	ExpectedSessionInstanceID string                     `json:"expected_session_instance_id,omitempty"`
+	WakeLocalModel            *bool                      `json:"wake_local_model,omitempty"`
+	StreamDeltas              bool                       `json:"stream_deltas,omitempty"`
 }
 
 func (r modelInvokeRequest) wakeLocalModel() bool {
@@ -243,7 +244,7 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: reasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
 		WorkspaceFiles: request.WorkspaceFiles, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond,
-		SessionKey: request.SessionKey, MaxOutputChars: request.MaxOutputChars,
+		SessionKey: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID, MaxOutputChars: request.MaxOutputChars,
 		PiNativeJSONSchema: d.piSupportsNativeJSONSchema(command.RuntimeType, model),
 		LocalEngine:        d.resolveLocalPiEngine(command.RuntimeType, model),
 		Environment:        envOverrides,
@@ -387,8 +388,16 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 	if result.RuntimeVersion != "" && len(result.RuntimeVersion) <= 128 {
 		payload["runtime_version"] = result.RuntimeVersion
 	}
-	if outcome == provider.ModelInvokeCompleted && result.StatefulSession && d.modelInvokeDelta.Load() {
-		payload["stateful_session"] = true
+	if d.modelInvokeDelta.Load() {
+		if outcome == provider.ModelInvokeCompleted && result.StatefulSession {
+			payload["stateful_session"] = true
+			if result.SessionInstanceID != "" && len(result.SessionInstanceID) <= 128 {
+				payload["session_instance_id"] = result.SessionInstanceID
+			}
+		}
+		if outcome != provider.ModelInvokeCompleted && result.SessionMismatch {
+			payload["session_mismatch"] = true
+		}
 	}
 	if reason := receiptReason(redact.Text(result.Reason)); reason != "" && outcome != provider.ModelInvokeCompleted {
 		payload["reason"] = reason

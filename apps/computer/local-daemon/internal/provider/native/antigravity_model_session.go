@@ -66,12 +66,13 @@ type AntigravityModelRuntime struct {
 // AntigravityModelCall is one structured turn in a resident Antigravity
 // session.
 type AntigravityModelCall struct {
-	Session        string
-	Instructions   string
-	Input          string
-	OutputSchema   json.RawMessage
-	Effort         string
-	MaxOutputChars int
+	Session                   string
+	ExpectedSessionInstanceID string
+	Instructions              string
+	Input                     string
+	OutputSchema              json.RawMessage
+	Effort                    string
+	MaxOutputChars            int
 	// OnDelta, when non-nil, receives streamed reply text deltas as Antigravity
 	// emits them.
 	OnDelta func(string)
@@ -80,13 +81,15 @@ type AntigravityModelCall struct {
 // AntigravityModelAnswer is the final message of a session turn and the
 // per-turn delta token usage.
 type AntigravityModelAnswer struct {
-	Text        string
-	Model       string
-	Input       int64
-	CachedInput int64
-	CacheWrite  int64
-	Output      int64
-	Reasoning   int64
+	Text              string
+	Model             string
+	Input             int64
+	CachedInput       int64
+	CacheWrite        int64
+	Output            int64
+	Reasoning         int64
+	SessionRetained   bool
+	SessionInstanceID string
 }
 
 // AntigravityModelSessions manages resident headless `agy` processes
@@ -113,6 +116,7 @@ type AntigravityModelSessions struct {
 
 type antigravityModelSession struct {
 	key            string
+	instanceID     string
 	signature      string
 	structured     bool
 	apiKeyFallback bool
@@ -199,6 +203,13 @@ func (s *AntigravityModelSessions) Run(
 		toStop = append(toStop, existing)
 		existing = nil
 	}
+	if call.ExpectedSessionInstanceID != "" && (existing == nil || existing.instanceID != call.ExpectedSessionInstanceID) {
+		s.mu.Unlock()
+		for _, victim := range toStop {
+			victim.stop()
+		}
+		return AntigravityModelAnswer{}, ErrModelSessionMismatch
+	}
 	if existing == nil && len(s.sessions) >= s.maxProcs() {
 		victim := s.oldestIdleLocked()
 		if victim == nil {
@@ -247,6 +258,7 @@ func (s *AntigravityModelSessions) Run(
 		}
 		s.mu.Lock()
 		if s.sessions[call.Session] == placeholder {
+			started.instanceID = newModelSessionInstanceID()
 			started.busy = true
 			s.sessions[call.Session] = started
 			sess = started
@@ -269,6 +281,7 @@ func (s *AntigravityModelSessions) Run(
 		if retrySess, retryStartErr := startAntigravityModelSession(ctx, runtime, call, sig, true); retryStartErr == nil {
 			s.mu.Lock()
 			if s.sessions[call.Session] == sess {
+				retrySess.instanceID = newModelSessionInstanceID()
 				retrySess.busy = true
 				s.sessions[call.Session] = retrySess
 				s.mu.Unlock()
@@ -286,9 +299,17 @@ func (s *AntigravityModelSessions) Run(
 	s.mu.Lock()
 	sess.busy = false
 	sess.lastUsed = time.Now()
-	if (err != nil || totalInput >= s.maxInput() || sess.proc.gone()) && s.sessions[call.Session] == sess {
+	shouldRetire := err != nil ||
+		strings.TrimSpace(answer.Text) == "" ||
+		totalInput >= s.maxInput() ||
+		sess.proc.gone()
+	if shouldRetire && s.sessions[call.Session] == sess {
 		delete(s.sessions, call.Session)
 		retire = sess
+	}
+	answer.SessionRetained = !shouldRetire && s.sessions[call.Session] == sess
+	if answer.SessionRetained {
+		answer.SessionInstanceID = sess.instanceID
 	}
 	s.armIdleLocked()
 	s.mu.Unlock()

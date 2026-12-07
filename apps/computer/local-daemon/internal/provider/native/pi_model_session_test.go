@@ -561,4 +561,43 @@ func TestPiModelSessionsReuseRotateAbortAndLimits(t *testing.T) {
 			t.Fatalf("empty reply = %+v, err=%v", ans, err)
 		}
 	})
+
+	t.Run("expected_session_instance_id_prevents_silent_respawn_after_eviction", func(t *testing.T) {
+		sessions := &PiModelSessions{}
+		defer sessions.Close()
+		rt := PiModelRuntime{
+			Executable: exe,
+			Environment: map[string]string{
+				fixtureEnvKey: "pi-model-session",
+			},
+			Dir:  t.TempDir(),
+			Root: filepath.Join(t.TempDir(), "pi-sessions"),
+		}
+		ans1, err := sessions.Run(t.Context(), rt, PiModelCall{
+			Session:      "live:inst",
+			Instructions: "Rules.",
+			Input:        "hello",
+		})
+		if err != nil || !ans1.SessionRetained || ans1.SessionInstanceID == "" {
+			t.Fatalf("turn 1 = %+v, err=%v", ans1, err)
+		}
+		ans2, err := sessions.Run(t.Context(), rt, PiModelCall{
+			Session:                   "live:inst",
+			ExpectedSessionInstanceID: ans1.SessionInstanceID,
+			Instructions:              "Rules.",
+			Input:                     "follow-up",
+		})
+		if err != nil || !ans2.SessionRetained || ans2.SessionInstanceID != ans1.SessionInstanceID || !strings.Contains(ans2.Text, "turn 2:") {
+			t.Fatalf("turn 2 = %+v, err=%v", ans2, err)
+		}
+		sessions.Close()
+		if _, err := sessions.Run(t.Context(), rt, PiModelCall{
+			Session:                   "live:inst",
+			ExpectedSessionInstanceID: ans1.SessionInstanceID,
+			Instructions:              "Rules.",
+			Input:                     "stale delta",
+		}); !errors.Is(err, ErrModelSessionMismatch) {
+			t.Fatalf("post-close err = %v, want ErrModelSessionMismatch", err)
+		}
+	})
 }

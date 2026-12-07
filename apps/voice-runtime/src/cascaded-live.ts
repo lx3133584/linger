@@ -27,7 +27,6 @@ import {
   type LiveEvent,
   type LiveSession,
   type LiveSetup,
-  type LiveTool,
 } from "./live-session.js";
 import { cascadedInstructions } from "./realtime.js";
 import {
@@ -184,10 +183,21 @@ interface ConversationMessage {
   text: string;
 }
 
+interface PendingNote {
+  readonly id: number;
+  readonly text: string;
+}
+
+interface FormattedTurnInput {
+  readonly input: string;
+  readonly maxConsumedNoteId: number;
+}
+
 interface SpeculativeRun {
   readonly transcript: string;
   readonly normalized: string;
   readonly startedAtMs: number;
+  readonly maxConsumedNoteId: number;
   readonly abort: AbortController;
   readonly buffered: CascadedLlmStreamEvent[];
   firstTokenAtMs?: number;
@@ -310,6 +320,7 @@ export class CascadedLiveSession implements LiveSession {
   #asrReaderTask: Promise<void> | undefined;
   #closed = false;
   #muted = false;
+  #muteEpoch = 0;
   #speed: number;
   #ttsStreamSupported: boolean;
 
@@ -317,12 +328,14 @@ export class CascadedLiveSession implements LiveSession {
   #turnSeq = 0;
   #llmSessionEpoch = 0;
   #llmSessionSeeded = false;
+  #llmSessionInstanceId: string | undefined;
   #activeItemId: string | undefined;
   #uncommittedSpeechPending = false;
   #committedSegments: string[] = [];
   #currentPartial = "";
   #carriedUserText: string | undefined;
-  #pendingNotes: string[] = [];
+  #pendingNoteSeq = 0;
+  #pendingNotes: PendingNote[] = [];
   #lastUpdateCue: { id: string; cue: string } | undefined;
 
   #speculation: SpeculativeRun | undefined;
@@ -456,7 +469,8 @@ export class CascadedLiveSession implements LiveSession {
       this.#setup.tools.length > 0
         ? "The live voice call just opened. Do not greet or speak yet; wait for the user to speak first. Return empty speech and empty tool_calls."
         : "The live voice call just opened. Wait for the user to speak first; reply with OK.";
-    const input = `${this.#formatConversationInput()}\n\n## Session Readiness\n${readinessCue}`;
+    const formatted = this.#formatConversationInput();
+    const input = `${formatted.input}\n\n## Session Readiness\n${readinessCue}`;
 
     const warmup = {
       epoch: warmupEpoch,
@@ -468,6 +482,7 @@ export class CascadedLiveSession implements LiveSession {
       let failed = false;
       let sawToolCalls = false;
       let statefulSession = false;
+      let sessionInstanceId: string | undefined;
       try {
         for await (const ev of this.#llmStream({
           tenantId: this.#setup.tenantId ?? "default",
@@ -490,8 +505,11 @@ export class CascadedLiveSession implements LiveSession {
             failed = true;
           } else if (ev.type === "tool_calls" && ev.calls.length > 0) {
             sawToolCalls = true;
-          } else if (ev.type === "done" && ev.statefulSession === true) {
-            statefulSession = true;
+          } else if (ev.type === "done") {
+            statefulSession = ev.statefulSession === true;
+            sessionInstanceId = statefulSession
+              ? ev.sessionInstanceId
+              : undefined;
           }
         }
         if (
@@ -501,10 +519,13 @@ export class CascadedLiveSession implements LiveSession {
         ) {
           if (!failed && !sawToolCalls) {
             // Only mark the thread seeded when the underlying Runtime actually
-            // persisted state for sessionKey (Codex / Antigravity). Stateless
-            // Runtimes (Claude Code, local/BYOK Pi) still benefit from prefix
-            // and KV cache warm-up while continuing to send full history.
+            // persisted state for sessionKey (Codex / Antigravity / Claude / Pi).
+            // Stateless Runtimes still benefit from prefix and KV cache warm-up
+            // while continuing to send full history.
             this.#llmSessionSeeded = statefulSession;
+            this.#llmSessionInstanceId = statefulSession
+              ? sessionInstanceId
+              : undefined;
             safeLogInfo(
               {
                 voiceSessionId: this.#sessionId,
@@ -579,6 +600,7 @@ export class CascadedLiveSession implements LiveSession {
     this.#llmWarmup = undefined;
     this.#llmSessionEpoch += 1;
     this.#llmSessionSeeded = false;
+    this.#llmSessionInstanceId = undefined;
   }
 
   #currentLlmSessionKey(): string {
@@ -772,6 +794,7 @@ export class CascadedLiveSession implements LiveSession {
 
   async appendAudio(frame: Int16Array): Promise<void> {
     if (this.#closed || this.#muted || frame.length === 0) return;
+    const muteEpoch = this.#muteEpoch;
     // LiveVoiceWorker already gates echo to digital silence while reply audio
     // plays and forwards real user audio whenever no audio is playing or after
     // admitting barge-in. Keep feeding VAD/ASR continuously so continued speech
@@ -782,11 +805,14 @@ export class CascadedLiveSession implements LiveSession {
     this.#turnController.pushAudio16k(pcm16k);
     if (this.#asrStream) {
       await this.#asrStream.sendPCM(pcm16k);
+      if (this.#closed || this.#muted || muteEpoch !== this.#muteEpoch) return;
     }
 
     const vadObservations = await this.#vad.pushPCM(pcm16k);
+    if (this.#closed || this.#muted || muteEpoch !== this.#muteEpoch) return;
     for (const activity of vadObservations) {
       const turnEvents = await this.#turnController.onVadActivity(activity);
+      if (this.#closed || this.#muted || muteEpoch !== this.#muteEpoch) return;
       this.#handleTurnEvents(turnEvents);
     }
   }
@@ -794,6 +820,7 @@ export class CascadedLiveSession implements LiveSession {
   mute(): void {
     if (this.#muted) return;
     this.#muted = true;
+    this.#muteEpoch += 1;
     if (this.#closed) return;
     const turnEvents = this.#turnController.flushOnMute();
     if (turnEvents.length > 0) {
@@ -967,7 +994,11 @@ export class CascadedLiveSession implements LiveSession {
     this.#queuedUpdate = undefined;
     this.#events.push({ type: "update_accepted", id });
     void this.#runReplyTurn({
-      buildInput: () => this.#formatTurnInput({ updateCue: cue }),
+      buildInput: () =>
+        this.#formatTurnInput({
+          updateCue: cue,
+          disallowTools: !allowTools && this.#setup.tools.length > 0,
+        }),
       eouWaitMs: 0,
       eotInferenceMs: 0,
       update: true,
@@ -996,7 +1027,7 @@ export class CascadedLiveSession implements LiveSession {
   note(text: string): void {
     const trimmed = text.trim();
     if (!trimmed) return;
-    this.#pendingNotes.push(trimmed);
+    this.#pendingNotes.push({ id: ++this.#pendingNoteSeq, text: trimmed });
     if (this.#pendingNotes.length > MAX_PENDING_NOTES) {
       this.#pendingNotes.shift();
     }
@@ -1095,20 +1126,21 @@ export class CascadedLiveSession implements LiveSession {
     this.#cancelSpeculation();
 
     const abort = new AbortController();
+    // Run speculation statelessly (without sessionKey) against full formatted
+    // conversation input so canceling on a mid-sentence pause never pollutes
+    // or discards the warmed stateful LLM thread and its prompt prefix cache.
+    const preview = this.#formatConversationInput(undefined, transcript);
     const run: SpeculativeRun = {
       transcript,
       normalized,
       startedAtMs: performance.now(),
+      maxConsumedNoteId: preview.maxConsumedNoteId,
       abort,
       buffered: [],
       done: false,
     };
     this.#speculation = run;
 
-    // Run speculation statelessly (without sessionKey) against full formatted
-    // conversation input so canceling on a mid-sentence pause never pollutes
-    // or discards the warmed stateful LLM thread and its prompt prefix cache.
-    const previewInput = this.#formatConversationInput(undefined, transcript);
     const turnKey = `${this.#sessionId}:spec:${++this.#turnSeq}`;
     void (async () => {
       try {
@@ -1120,7 +1152,7 @@ export class CascadedLiveSession implements LiveSession {
           agentActorId: this.#setup.agentActorId,
           turnKey,
           instructions: this.#instructions,
-          input: previewInput,
+          input: preview.input,
           tools: this.#setup.tools,
           signal: abort.signal,
         })) {
@@ -1173,7 +1205,7 @@ export class CascadedLiveSession implements LiveSession {
   }
 
   async #runReplyTurn(params: {
-    readonly buildInput: () => string;
+    readonly buildInput: () => FormattedTurnInput;
     readonly userText?: string;
     readonly userTranscriptForSpeculation?: string;
     readonly eouWaitMs: number;
@@ -1222,6 +1254,38 @@ export class CascadedLiveSession implements LiveSession {
     let streamSource: AsyncIterable<CascadedLlmStreamEvent>;
     let llmStartedAtMs = commitAtMs;
     let firstTokenAtMs: number | undefined;
+    let consumedNoteUpToId = 0;
+    let sentDeltaTurn = false;
+
+    const openLlmStream = (
+      turnKeySuffix: string,
+    ): AsyncIterable<CascadedLlmStreamEvent> => {
+      sentDeltaTurn = this.#llmSessionSeeded;
+      const expectedSessionInstanceId = sentDeltaTurn
+        ? this.#llmSessionInstanceId
+        : undefined;
+      const built = params.buildInput();
+      consumedNoteUpToId = Math.max(
+        consumedNoteUpToId,
+        built.maxConsumedNoteId,
+      );
+      // Keep the declared tool schema constant across every turn in the session
+      // so tool-disabled update turns never change the daemon's resident session
+      // signature and force a cold reset. Tool calls are forbidden via an inline
+      // turn constraint and suppressed in the stream handler when !allowTools.
+      return this.#llmStream({
+        tenantId: this.#setup.tenantId ?? "default",
+        ownerActorId: this.#setup.ownerActorId,
+        agentActorId: this.#setup.agentActorId,
+        sessionKey: this.#currentLlmSessionKey(),
+        ...(expectedSessionInstanceId ? { expectedSessionInstanceId } : {}),
+        turnKey: `${this.#sessionId}:${turnId}${turnKeySuffix}`,
+        instructions: this.#instructions,
+        input: built.input,
+        tools: this.#setup.tools,
+        signal: abort.signal,
+      });
+    };
 
     const activeSpec = this.#speculation;
     this.#speculation = undefined;
@@ -1233,6 +1297,7 @@ export class CascadedLiveSession implements LiveSession {
         normalizeForSpeculationMatch(params.userTranscriptForSpeculation)
     ) {
       speculationHit = true;
+      consumedNoteUpToId = activeSpec.maxConsumedNoteId;
       this.#activeTurnLlmStarted = true;
       llmStartedAtMs = activeSpec.startedAtMs;
       firstTokenAtMs = activeSpec.firstTokenAtMs;
@@ -1248,21 +1313,8 @@ export class CascadedLiveSession implements LiveSession {
       }
       await this.#awaitLlmWarmup(abort.signal);
       if (abort.signal.aborted || epoch !== this.#turnEpoch) return;
-      const tools: readonly LiveTool[] = params.allowTools
-        ? this.#setup.tools
-        : [];
       this.#activeTurnLlmStarted = true;
-      streamSource = this.#llmStream({
-        tenantId: this.#setup.tenantId ?? "default",
-        ownerActorId: this.#setup.ownerActorId,
-        agentActorId: this.#setup.agentActorId,
-        sessionKey: this.#currentLlmSessionKey(),
-        turnKey: `${this.#sessionId}:${turnId}`,
-        instructions: this.#instructions,
-        input: params.buildInput(),
-        tools,
-        signal: abort.signal,
-      });
+      streamSource = openLlmStream("");
     }
 
     // Autoregressive frame-streaming TTS (MOSS-TTS-Nano) streams audio in ~160 ms
@@ -1358,48 +1410,98 @@ export class CascadedLiveSession implements LiveSession {
 
     const producer = (async () => {
       let statefulSession = false;
+      let sessionInstanceId: string | undefined;
+      let retriedAfterStale = false;
+      let emittedAnyOutput = false;
       try {
         // Drain the LLM stream without blocking on TTS playout so
         // #activeTurnLlmCompleted flips true as soon as the model finishes,
         // preserving the stateful prompt cache when the user barges in later.
-        for await (const ev of streamSource) {
-          if (abort.signal.aborted || epoch !== this.#turnEpoch) return;
-          if (ev.type === "delta" && ev.text) {
-            if (firstTokenAtMs === undefined) {
-              firstTokenAtMs = performance.now();
+        let currentSource = streamSource;
+        while (true) {
+          let retryStaleSession = false;
+          for await (const ev of currentSource) {
+            if (abort.signal.aborted || epoch !== this.#turnEpoch) return;
+            if (ev.type === "delta" && ev.text) {
+              emittedAnyOutput = true;
+              if (firstTokenAtMs === undefined) {
+                firstTokenAtMs = performance.now();
+              }
+              for (const clause of chunker.push(ev.text)) {
+                enqueueClause(clause);
+              }
+            } else if (ev.type === "tool_calls" && ev.calls.length > 0) {
+              if (!params.allowTools) {
+                continue;
+              }
+              emittedAnyOutput = true;
+              // Dispatch tool calls the moment the LLM emits them so tool
+              // execution overlaps with opening-speech TTS instead of waiting
+              // for all intro audio to finish synthesizing.
+              emittedToolCalls = true;
+              this.#lastToolCallWasUpdate = params.update;
+              this.#lastToolCallUpdateId = params.updateId;
+              this.#events.push({
+                type: "function_calls",
+                calls: [...ev.calls],
+                update: params.update,
+              });
+            } else if (ev.type === "done") {
+              statefulSession = ev.statefulSession === true;
+              sessionInstanceId = statefulSession
+                ? ev.sessionInstanceId
+                : undefined;
+            } else if (ev.type === "error") {
+              if (
+                ev.code === "session_stale" &&
+                !speculationHit &&
+                sentDeltaTurn &&
+                !retriedAfterStale &&
+                !emittedAnyOutput
+              ) {
+                retriedAfterStale = true;
+                retryStaleSession = true;
+                safeLogInfo(
+                  {
+                    voiceSessionId: this.#sessionId,
+                    turnId,
+                  },
+                  "Voice cascaded live LLM session stale; re-seeding with full history",
+                );
+                this.#resetLlmSession();
+                break;
+              }
+              llmErrored = true;
+              this.#events.push({
+                type: "provider_error",
+                code: ev.code,
+                detail: ev.message.slice(0, 200),
+              });
             }
-            for (const clause of chunker.push(ev.text)) {
-              enqueueClause(clause);
-            }
-          } else if (ev.type === "tool_calls" && ev.calls.length > 0) {
-            // Dispatch tool calls the moment the LLM emits them so tool
-            // execution overlaps with opening-speech TTS instead of waiting
-            // for all intro audio to finish synthesizing.
-            emittedToolCalls = true;
-            this.#lastToolCallWasUpdate = params.update;
-            this.#lastToolCallUpdateId = params.updateId;
-            this.#events.push({
-              type: "function_calls",
-              calls: [...ev.calls],
-              update: params.update,
-            });
-          } else if (ev.type === "done" && ev.statefulSession === true) {
-            statefulSession = true;
-          } else if (ev.type === "error") {
-            llmErrored = true;
-            this.#events.push({
-              type: "provider_error",
-              code: ev.code,
-              detail: ev.message.slice(0, 200),
-            });
           }
+          if (
+            retryStaleSession &&
+            !abort.signal.aborted &&
+            epoch === this.#turnEpoch
+          ) {
+            statefulSession = false;
+            sessionInstanceId = undefined;
+            currentSource = openLlmStream(":reseed");
+            continue;
+          }
+          break;
         }
         if (!abort.signal.aborted && epoch === this.#turnEpoch) {
           if (!llmErrored) {
             this.#activeTurnLlmCompleted = true;
             if (!speculationHit) {
               this.#llmSessionSeeded = statefulSession;
+              this.#llmSessionInstanceId = statefulSession
+                ? sessionInstanceId
+                : undefined;
             }
+          } else if (!speculationHit) {
+            this.#resetLlmSession();
           }
           for (const clause of chunker.flush()) {
             enqueueClause(clause);
@@ -1408,6 +1510,9 @@ export class CascadedLiveSession implements LiveSession {
       } catch (error) {
         llmErrored = true;
         if (!abort.signal.aborted && epoch === this.#turnEpoch) {
+          if (!speculationHit) {
+            this.#resetLlmSession();
+          }
           this.#events.push({
             type: "provider_error",
             code: "cascaded_llm_error",
@@ -1747,7 +1852,11 @@ export class CascadedLiveSession implements LiveSession {
     if (fullSpoken) {
       this.#pushHistory({ role: "assistant", text: fullSpoken });
     }
-    this.#pendingNotes = [];
+    if (!llmErrored && consumedNoteUpToId > 0) {
+      this.#pendingNotes = this.#pendingNotes.filter(
+        (entry) => entry.id > consumedNoteUpToId,
+      );
+    }
     // If a stateless speculative turn was promoted while a warm stateful LLM
     // thread is active, feed the promoted exchange incrementally on the next
     // turn so the stateful thread stays synchronized without losing its cache.
@@ -2033,20 +2142,23 @@ export class CascadedLiveSession implements LiveSession {
     readonly deltaLines?: readonly string[];
     readonly updateCue?: string;
     readonly speculativeUserText?: string;
-  }): string {
+    readonly disallowTools?: boolean;
+  }): FormattedTurnInput {
     if (!this.#llmSessionSeeded) {
       return this.#formatConversationInput(
         params.updateCue,
         params.speculativeUserText,
+        params.disallowTools,
       );
     }
     // Thread is already seeded via sessionKey: send only incremental notes and
     // this turn's new input to avoid O(N^2) prompt bloat across turns.
     const lines: string[] = [];
+    const maxConsumedNoteId = this.#pendingNotes.at(-1)?.id ?? 0;
     if (this.#pendingNotes.length > 0) {
       lines.push("## Latest Context Notes");
       for (const note of this.#pendingNotes) {
-        lines.push(note);
+        lines.push(note.text);
       }
       lines.push("");
     }
@@ -2060,15 +2172,32 @@ export class CascadedLiveSession implements LiveSession {
       lines.push("## Coordinator Update Cue");
       lines.push(params.updateCue);
     }
-    return (
-      lines.join("\n").trim() || this.#formatConversationInput(params.updateCue)
-    );
+    if (params.disallowTools) {
+      if (lines.length > 0) lines.push("");
+      lines.push("## Turn Constraint");
+      lines.push(
+        "Do not call any tools on this turn. Return tool_calls: [] and speak directly.",
+      );
+    }
+    const text = lines.join("\n").trim();
+    if (!text) {
+      return this.#formatConversationInput(
+        params.updateCue,
+        undefined,
+        params.disallowTools,
+      );
+    }
+    return {
+      input: text,
+      maxConsumedNoteId,
+    };
   }
 
   #formatConversationInput(
     updateCue?: string,
     speculativeUserText?: string,
-  ): string {
+    disallowTools?: boolean,
+  ): FormattedTurnInput {
     const lines: string[] = [];
     lines.push("## Conversation");
     for (const msg of this.#history) {
@@ -2077,13 +2206,14 @@ export class CascadedLiveSession implements LiveSession {
     if (speculativeUserText) {
       lines.push(`USER: ${speculativeUserText}`);
     }
+    const maxConsumedNoteId = this.#pendingNotes.at(-1)?.id ?? 0;
     // Place transient notes after the conversation history so stateless
     // runtimes keep a stable conversation prefix for KV/prompt cache reuse.
     if (this.#pendingNotes.length > 0) {
       lines.push("");
       lines.push("## Latest Context Notes");
       for (const note of this.#pendingNotes) {
-        lines.push(note);
+        lines.push(note.text);
       }
     }
     if (updateCue) {
@@ -2091,6 +2221,16 @@ export class CascadedLiveSession implements LiveSession {
       lines.push("## Coordinator Update Cue");
       lines.push(updateCue);
     }
-    return lines.join("\n");
+    if (disallowTools) {
+      lines.push("");
+      lines.push("## Turn Constraint");
+      lines.push(
+        "Do not call any tools on this turn. Return tool_calls: [] and speak directly.",
+      );
+    }
+    return {
+      input: lines.join("\n"),
+      maxConsumedNoteId,
+    };
   }
 }

@@ -12,6 +12,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubEventSync } from "@/features/rooms/event-sync";
+import { writeTtsEnabled } from "@/features/rooms/voice-control/voice-control-storage";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalTtsModel,
@@ -22,6 +23,7 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { VoiceSettingsPage } from "./voice-settings-page";
 import { groupSystemVoices, resolveSelectedTtsModel } from "./voice-tts-copy";
+import { VoiceTtsSection } from "./voice-tts-section";
 
 const tenantId = "tenant-northstar";
 const computerId = "comp-studio";
@@ -1206,5 +1208,70 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       expect.objectContaining({ action: "load" }),
     );
     vi.unstubAllGlobals();
+  });
+
+  it("skips silent local TTS pre-warm when TTS is disabled or a Live call is active", async () => {
+    writeTtsEnabled(tenantId, false);
+    try {
+      const disabledFixture = setupTtsFixture({
+        view: {
+          models: [kokoroModel({ state: "idle" })],
+        },
+      });
+      renderPage(disabledFixture);
+      const section = await screen.findByRole("region", {
+        name: "Text-to-speech",
+      });
+      await waitFor(() =>
+        expect(
+          within(section).getByRole("combobox", { name: "Model" }),
+        ).toHaveTextContent(/^Kokoro$/u),
+      );
+      expect(disabledFixture.actions).not.toContainEqual(
+        expect.objectContaining({ action: "load" }),
+      );
+      cleanup();
+    } finally {
+      writeTtsEnabled(tenantId, true);
+    }
+
+    const liveFixture = setupTtsFixture({
+      view: {
+        models: [kokoroModel({ state: "idle" })],
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={liveFixture.runtime}>
+          <MemoryRouter>
+            <VoiceTtsSection
+              computerId={computerId}
+              computerName="Studio Mac"
+              computerOffline={false}
+              liveActive
+              localSpeech
+              onUpdateSettings={() => {}}
+              savingSettings={false}
+              settings={liveFixture.settings}
+              tenantId={tenantId}
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    const liveSection = await screen.findByRole("region", {
+      name: "Text-to-speech",
+    });
+    await waitFor(() =>
+      expect(
+        within(liveSection).getByRole("combobox", { name: "Model" }),
+      ).toHaveTextContent(/^Kokoro$/u),
+    );
+    expect(liveFixture.actions).not.toContainEqual(
+      expect.objectContaining({ action: "load" }),
+    );
   });
 });

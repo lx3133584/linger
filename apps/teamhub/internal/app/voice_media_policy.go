@@ -41,6 +41,15 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 	if a.writeVoiceMediaError(c, "resolve local speech state", err) {
 		return
 	}
+	c.JSON(http.StatusOK, buildVoiceMediaPolicy(available, a.voiceLocalSpeech, soniox, xai, speech, policy.LivekitRoomID))
+}
+
+func buildVoiceMediaPolicy(
+	available, localSpeechEnabled bool,
+	soniox, xai voicekey.Status,
+	speech voice.SpeechResolution,
+	livekitRoomID string,
+) httpapi.VoiceMediaPolicy {
 	activeProvider := httpapi.VoiceMediaActiveSpeechProviderNone
 	if available {
 		switch speech.ActiveSpeechProvider {
@@ -51,7 +60,6 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 		}
 	}
 	transcription := available && activeProvider != httpapi.VoiceMediaActiveSpeechProviderNone
-	localSpeechEnabled := a.voiceLocalSpeech
 	localSpeechAvailable := available && speech.LocalSpeechAvailable
 	localSpeechReady := available && speech.LocalSpeechReady
 	live := available && xai.Source != voicekey.SourceNone
@@ -70,8 +78,8 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 		SonioxKey:             &sonioxStatus,
 		XaiKey:                &xaiStatus,
 	}
-	if policy.LivekitRoomID != "" {
-		response.ActiveRoomId = &policy.LivekitRoomID
+	if livekitRoomID != "" {
+		response.ActiveRoomId = &livekitRoomID
 	}
-	c.JSON(http.StatusOK, response)
+	return response
 }

@@ -1040,31 +1040,7 @@ func (s *Service) LiveContext(ctx context.Context, voiceSessionID string, connec
 	userMemory := voicelive.UserMemory{
 		Name: user.DisplayName, Markdown: user.Markdown, OwnAddresses: ownAddresses, SentTo: sentTo,
 	}
-	instructions := voicelive.Instructions(session.Agent.DisplayName, roomLabel, userMemory)
-	liveEngine := teamhubinternal.Xai
-	if session.LiveEngine == voicemedia.LiveEngineCascaded {
-		instructions = voicelive.CascadedInstructions(session.Agent.DisplayName, roomLabel, userMemory)
-		liveEngine = teamhubinternal.Cascaded
-	}
-	tenantID := session.TenantID
-	ownerActorID := session.HumanActorID
-	agentActorID := session.Agent.ID
-	response := teamhubinternal.VoiceLiveContext{
-		RoomId: session.RoomID, AgentName: session.Agent.DisplayName,
-		Instructions: instructions + voicelive.CallDocumentsNote(documents),
-		History:      make([]teamhubinternal.VoiceLiveContextMessage, 0, len(history)),
-		Tools:        make([]teamhubinternal.VoiceLiveTool, 0, len(voicelive.Tools)),
-		Client:       liveContextClient(session),
-		LiveEngine:   &liveEngine,
-		TenantId:     &tenantID,
-		OwnerActorId: &ownerActorID,
-		AgentActorId: &agentActorID,
-	}
-	for _, message := range history {
-		response.History = append(response.History, teamhubinternal.VoiceLiveContextMessage{
-			Role: teamhubinternal.VoiceLiveContextMessageRole(message.Role), Text: message.Text,
-		})
-	}
+	response := buildLiveContextBase(session, roomLabel, userMemory, documents, history)
 	tools := voicelive.Tools
 	if _, _, ok, err := s.voiceLiveBrowserTarget(ctx, session); err != nil {
 		return teamhubinternal.VoiceLiveContext{}, fmt.Errorf("read live local browser: %w", err)
@@ -1092,6 +1068,41 @@ func liveContextClient(session voicelive.Session) *teamhubinternal.VoiceLiveCont
 		client = teamhubinternal.VoiceLiveContextClientMobile
 	}
 	return &client
+}
+
+func buildLiveContextBase(
+	session voicelive.Session,
+	roomLabel string,
+	userMemory voicelive.UserMemory,
+	documents []voicelive.CallDocument,
+	history []voicelive.HistoryMessage,
+) teamhubinternal.VoiceLiveContext {
+	instructions := voicelive.Instructions(session.Agent.DisplayName, roomLabel, userMemory)
+	liveEngine := teamhubinternal.Xai
+	if session.LiveEngine == voicemedia.LiveEngineCascaded {
+		instructions = voicelive.CascadedInstructions(session.Agent.DisplayName, roomLabel, userMemory)
+		liveEngine = teamhubinternal.Cascaded
+	}
+	tenantID := session.TenantID
+	ownerActorID := session.HumanActorID
+	agentActorID := session.Agent.ID
+	response := teamhubinternal.VoiceLiveContext{
+		RoomId: session.RoomID, AgentName: session.Agent.DisplayName,
+		Instructions: instructions + voicelive.CallDocumentsNote(documents),
+		History:      make([]teamhubinternal.VoiceLiveContextMessage, 0, len(history)),
+		Tools:        make([]teamhubinternal.VoiceLiveTool, 0, len(voicelive.Tools)),
+		Client:       liveContextClient(session),
+		LiveEngine:   &liveEngine,
+		TenantId:     &tenantID,
+		OwnerActorId: &ownerActorID,
+		AgentActorId: &agentActorID,
+	}
+	for _, message := range history {
+		response.History = append(response.History, teamhubinternal.VoiceLiveContextMessage{
+			Role: teamhubinternal.VoiceLiveContextMessageRole(message.Role), Text: message.Text,
+		})
+	}
+	return response
 }
 
 // SaveLiveReply records the live voice's spoken reply as the Agent's Message.

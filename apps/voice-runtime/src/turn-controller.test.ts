@@ -215,6 +215,45 @@ describe("AcousticTurnController", () => {
     });
   });
 
+  it("discards stale async EOT predictions when reset, muted, or speech resumes mid-inference", async () => {
+    let resolvePredict!: (value: number) => void;
+    const predict = vi.fn(
+      () =>
+        new Promise<number>((resolve) => {
+          resolvePredict = resolve;
+        }),
+    );
+    const controller = new AcousticTurnController({
+      eotDetector: { predict },
+      preemptSilenceMs: 160,
+      fastCommitSilenceMs: 180,
+    });
+    controller.pushAudio16k(new Int16Array(16_000));
+
+    await stepVad(controller, 32, true);
+    await stepVad(controller, 500, true);
+    controller.updateTranscript("Hello there");
+
+    // Start async EOT evaluation at 180 ms silence.
+    const pendingVad = stepVad(controller, 680, false);
+    // A concurrent silence frame while predict() is in flight must not start a
+    // second predict() call or commit prematurely.
+    expect(await stepVad(controller, 712, false)).toEqual([]);
+    expect(predict).toHaveBeenCalledTimes(1);
+
+    // Flushing on mute invalidates the in-flight EOT prediction.
+    const muted = controller.flushOnMute();
+    expect(muted).toHaveLength(1);
+    expect(muted[0]).toMatchObject({
+      type: "commit",
+      transcript: "Hello there",
+    });
+
+    resolvePredict(0.95);
+    expect(await pendingVad).toEqual([]);
+    expect(controller.inTurn).toBe(false);
+  });
+
   it("runs real native @livekit/local-inference EOT prediction cleanly", async () => {
     LocalInferenceEotDetector.prewarm();
     const detector = LocalInferenceEotDetector.open();
