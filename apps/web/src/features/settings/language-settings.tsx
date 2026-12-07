@@ -43,7 +43,7 @@ export function LanguageSettings() {
           <Select
             aria-describedby="interface-language-hint"
             aria-label={t(settingsMessages.interfaceLanguage)}
-            className="w-full shrink-0 sm:w-44"
+            className="w-full shrink-0 sm:w-32"
             disabled={switching}
             onValueChange={choose}
             value={language}
