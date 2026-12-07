@@ -2012,6 +2012,7 @@ describe("Structured model invoke outcomes and interactive-isolated background b
       outcome: "completed",
       text: "Hello!",
       model: "pi-local",
+      duration_ms: 10,
       stateful_session: true,
       session_instance_id: "inst_42",
     });
@@ -2029,6 +2030,7 @@ describe("Structured model invoke outcomes and interactive-isolated background b
     invokeModel.mockResolvedValueOnce({
       outcome: "failed",
       reason: "resident session evicted",
+      duration_ms: 1,
       session_mismatch: true,
     });
     await expect(
@@ -2047,6 +2049,52 @@ describe("Structured model invoke outcomes and interactive-isolated background b
     expect(invokeModel.mock.calls[1]![1].expectedSessionInstanceId).toBe(
       "inst_42",
     );
+  });
+
+  it("suppresses onDelta on retry attempts after an earlier attempt already emitted tokens", async () => {
+    const piPlacement: ModelPlacement = { ...alice, runtimeType: "pi" };
+    const { modelCall, invokeModel } = setup({ placements: [piPlacement] });
+    const received: string[] = [];
+
+    invokeModel
+      .mockImplementationOnce(async (_computerId, req) => {
+        req.onDelta?.("partial-bad-json");
+        return {
+          outcome: "completed",
+          text: "not-json",
+          model: "pi-local",
+          duration_ms: 10,
+        };
+      })
+      .mockImplementationOnce(async (_computerId, req) => {
+        req.onDelta?.('{"ok":true}');
+        return {
+          outcome: "completed",
+          text: '{"ok":true}',
+          model: "pi-local",
+          duration_ms: 10,
+        };
+      });
+
+    const result = await modelCall.call({
+      kind: "memory",
+      key: "memory:delta-retry",
+      placement: piPlacement,
+      input: "test",
+      schemaName: "test_schema",
+      outputSchema: {
+        type: "object",
+        properties: { ok: { type: "boolean" } },
+        required: ["ok"],
+      },
+      onDelta: (chunk) => received.push(chunk),
+    });
+
+    expect(result.output).toEqual({ ok: true });
+    expect(invokeModel).toHaveBeenCalledTimes(2);
+    expect(invokeModel.mock.calls[0]![1].onDelta).toBeTypeOf("function");
+    expect(invokeModel.mock.calls[1]![1].onDelta).toBeUndefined();
+    expect(received).toEqual(["partial-bad-json"]);
   });
 });
 

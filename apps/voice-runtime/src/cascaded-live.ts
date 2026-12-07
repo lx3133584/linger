@@ -1495,10 +1495,17 @@ export class CascadedLiveSession implements LiveSession {
           if (!llmErrored) {
             this.#activeTurnLlmCompleted = true;
             if (!speculationHit) {
-              this.#llmSessionSeeded = statefulSession;
-              this.#llmSessionInstanceId = statefulSession
-                ? sessionInstanceId
-                : undefined;
+              if (sentDeltaTurn && !statefulSession) {
+                // Rotate the session epoch before the next full-history turn so
+                // full history can never be appended into a lingering process
+                // from the old sessionKey.
+                this.#resetLlmSession();
+              } else {
+                this.#llmSessionSeeded = statefulSession;
+                this.#llmSessionInstanceId = statefulSession
+                  ? sessionInstanceId
+                  : undefined;
+              }
             }
           } else if (!speculationHit) {
             this.#resetLlmSession();

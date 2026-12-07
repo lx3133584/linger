@@ -1006,6 +1006,19 @@ export function registerVoiceLiveLlmRoute(
                 if (!canRetry) {
                   throw firstError;
                 }
+                if (
+                  parsed.expectedSessionInstanceId &&
+                  !firstError.statefulSession
+                ) {
+                  // This request carried only delta input for an expected
+                  // resident session that is no longer retained. Ask the caller
+                  // to rotate session epoch and transparently re-seed with full
+                  // conversation history instead of retrying context-free.
+                  throw new ModelCallError(
+                    "session_stale",
+                    "Resident model session ended before format correction retry",
+                  );
+                }
                 const correctionInput = [
                   parsed.input,
                   "",

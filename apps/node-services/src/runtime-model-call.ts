@@ -363,6 +363,7 @@ export interface RuntimeModelGateway {
       readonly outputSchema?: ModelInvoke["output_schema"];
       readonly workspaceFiles?: ModelInvoke["workspace_files"];
       readonly sessionKey?: string;
+      readonly expectedSessionInstanceId?: string;
       readonly timeoutMs: number;
       readonly maxOutputChars?: number;
       readonly callLease?: ModelLease;
@@ -1019,6 +1020,7 @@ async function invokeAttempt(
   entry: Entry,
   input: string,
   attempt: number,
+  onDelta?: (delta: string) => void,
 ): Promise<{
   readonly text: string;
   readonly model: string;
@@ -1119,7 +1121,7 @@ async function invokeAttempt(
           : {}),
       },
       ...(lease ? { callLease: lease } : {}),
-      ...(call.onDelta ? { onDelta: call.onDelta } : {}),
+      ...(onDelta ? { onDelta } : {}),
       signal,
     });
   } catch (error) {
@@ -1267,10 +1269,20 @@ async function executeCall(
   const signal = entry.controller.signal;
   const { attempts } = modelCallPolicies[call.kind];
   let input = call.input;
+  let emittedDelta = false;
   for (let attempt = 1; ; ) {
     try {
+      // Do not splice a retry attempt's deltas onto a stream that already
+      // emitted tokens on an earlier failed attempt.
+      const attemptOnDelta =
+        call.onDelta && !emittedDelta
+          ? (chunk: string) => {
+              if (chunk) emittedDelta = true;
+              call.onDelta!(chunk);
+            }
+          : undefined;
       const { text, model, files, statefulSession, sessionInstanceId } =
-        await invokeAttempt(state, entry, input, attempt);
+        await invokeAttempt(state, entry, input, attempt, attemptOnDelta);
       if (call.mode === "text")
         return {
           model,

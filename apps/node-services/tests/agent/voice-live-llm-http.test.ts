@@ -655,6 +655,46 @@ describe("recoverVoiceLiveTurnOutput", () => {
     });
   });
 
+  it("emits session_stale instead of running a context-less stateless :retry1 on a delta turn when session was not retained", async () => {
+    const callSpy = vi.fn().mockRejectedValueOnce(
+      new ModelCallError("invalid_output", "empty object", {
+        output: "{}",
+        model: "localmodels-byok/inkling-2-mini",
+        statefulSession: false,
+      }),
+    );
+    const app = createApp({
+      call: callSpy,
+      text: vi.fn(),
+    } as unknown as ModelCall);
+
+    const response = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant_1",
+        owner_actor_id: "human_1",
+        session_key: "live-sess-1",
+        expected_session_instance_id: "inst-live-1",
+        turn_key: "turn_2_retired",
+        instructions: "Be brief.",
+        input: "USER: Do what we just discussed",
+        tools: [
+          {
+            name: "recall_memory",
+            description: "Recall memory",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      }),
+    });
+
+    const body = await response.text();
+    expect(callSpy).toHaveBeenCalledTimes(1);
+    expect(body).toContain("event: error");
+    expect(body).toContain('"code":"session_stale"');
+  });
+
   it("aborts modelCall when the SSE response body stream is canceled directly", async () => {
     let capturedSignal: AbortSignal | undefined;
     const callSpy = vi.fn().mockImplementation(

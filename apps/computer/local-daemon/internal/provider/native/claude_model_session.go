@@ -204,7 +204,7 @@ func (s *ClaudeModelSessions) Run(
 		return ClaudeModelAnswer{}, ErrClaudeModelSessionBusy
 	}
 	var toStop []*claudeModelSession
-	if existing != nil && (existing.signature != sig || existing.proc.gone()) {
+	if existing != nil && (existing.signature != sig || !existing.proc.alive()) {
 		delete(s.sessions, call.Session)
 		toStop = append(toStop, existing)
 		existing = nil
@@ -289,7 +289,7 @@ func (s *ClaudeModelSessions) Run(
 	shouldRetire := err != nil ||
 		strings.TrimSpace(answer.Text) == "" ||
 		totalInput >= s.maxInput() ||
-		sess.proc.gone()
+		!sess.proc.alive()
 	if shouldRetire && s.sessions[call.Session] == sess {
 		delete(s.sessions, call.Session)
 		retire = sess
@@ -476,6 +476,7 @@ func startClaudeModelSession(
 		return nil, err
 	}
 	proc.releaseTemp = releaseResources
+	proc.res.bind(opTemp.Path, Profile{Program: runtime.Executable, Env: runtime.Environment, Logger: logger})
 	return &claudeModelSession{
 		key:        call.Session,
 		signature:  signature,
@@ -494,7 +495,11 @@ func (s *claudeModelSession) stop() {
 	}
 	s.stopOnce.Do(func() {
 		if s.proc != nil {
-			s.proc.stop()
+			if s.proc.stop() {
+				claudeModelResidents.forget(s.proc)
+			} else {
+				claudeModelResidents.hold(s.proc)
+			}
 		}
 		if s.opTemp != nil {
 			_ = s.opTemp.Close()
@@ -527,7 +532,11 @@ func (b *claudeModelStderrBuffer) text() string {
 	return b.buf.String()
 }
 
+var claudeModelResidents = newResidentTable[*claudeModelProcess]("claude_model")
+
 type claudeModelProcess struct {
+	res    residency
+	pid    int
 	cmd    *exec.Cmd
 	stdin  *os.File
 	stdout *os.File
@@ -538,7 +547,6 @@ type claudeModelProcess struct {
 	waitMu  sync.Mutex
 	waitErr error
 
-	stopOnce    sync.Once
 	releaseOnce sync.Once
 	releaseTemp func() error
 }
@@ -572,7 +580,12 @@ func startClaudeModelProcess(inv Invocation, dir string, logger *slog.Logger, ar
 	if logger != nil {
 		logRuntimeLaunch(logger, "claude", "model-session", cmd)
 	}
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
 	p := &claudeModelProcess{
+		pid:    pid,
 		cmd:    cmd,
 		stdin:  stdinWrite,
 		stdout: stdoutRead,
@@ -588,6 +601,14 @@ func startClaudeModelProcess(inv Invocation, dir string, logger *slog.Logger, ar
 		close(p.exited)
 	}()
 	return p, nil
+}
+
+func (p *claudeModelProcess) residency() *residency { return &p.res }
+
+func (p *claudeModelProcess) residentAttrs() []any { return []any{"pid", p.pid} }
+
+func (p *claudeModelProcess) alive() bool {
+	return !p.res.isStopping() && !p.gone()
 }
 
 func (p *claudeModelProcess) gone() bool {
@@ -616,26 +637,30 @@ func claudeWaitDone(done <-chan struct{}, limit time.Duration) bool {
 	}
 }
 
-func (p *claudeModelProcess) stop() {
-	p.stopOnce.Do(func() {
-		go func() { _ = p.stdin.Close() }()
-		if !claudeWaitDone(p.exited, claudeModelSessionExitWait) {
-			_ = process.Signal(p.cmd, syscall.SIGTERM)
-			if !claudeWaitDone(p.exited, claudeModelSessionTermWait) {
-				_ = process.Signal(p.cmd, syscall.SIGKILL)
-				go func() { _ = p.stdout.Close() }()
-				<-p.exited
-			}
-		}
-		if !process.WaitEmpty(p.cmd, 100*time.Millisecond) {
+func (p *claudeModelProcess) stop() bool {
+	return p.res.stop(p.stopTree)
+}
+
+func (p *claudeModelProcess) stopTree() bool {
+	go func() { _ = p.stdin.Close() }()
+	if !claudeWaitDone(p.exited, claudeModelSessionExitWait) {
+		_ = process.Signal(p.cmd, syscall.SIGTERM)
+		if !claudeWaitDone(p.exited, claudeModelSessionTermWait) {
 			_ = process.Signal(p.cmd, syscall.SIGKILL)
+			go func() { _ = p.stdout.Close() }()
+			<-p.exited
 		}
-		confirmed := process.WaitEmpty(p.cmd, claudeModelSessionGroupWait)
-		_ = p.stdout.Close()
-		if confirmed {
-			p.release()
-		}
-	})
+	}
+	if !process.WaitEmpty(p.cmd, 100*time.Millisecond) {
+		_ = process.Signal(p.cmd, syscall.SIGKILL)
+	}
+	confirmed := process.WaitEmpty(p.cmd, claudeModelSessionGroupWait)
+	_ = p.stdout.Close()
+	if !confirmed {
+		return false
+	}
+	p.release()
+	return true
 }
 
 func (p *claudeModelProcess) release() {

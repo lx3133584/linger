@@ -2813,4 +2813,81 @@ describe("CascadedLiveSession", () => {
     await reader;
     expect(received.some((ev) => ev.type === "speech_started")).toBe(false);
   });
+
+  it("rotates sessionKey epoch when a seeded delta turn finishes with statefulSession: false so full history never enters a dirty session", async () => {
+    const asr = createFakeAsr();
+    const vad = createScriptedVad([]);
+    const llmCalls: CascadedLlmTurnInput[] = [];
+
+    const session = await CascadedLiveSession.open({
+      voiceSessionId: "vs_epoch_rotate_on_unseed",
+      asr: asr.provider,
+      vad,
+      eotDetector: { predict: async () => 0.9 },
+      setup: {
+        instructions: "Speak briefly.",
+        tools: [],
+        history: [{ role: "user", text: "Seeded context alpha." }],
+        tenantId: "tenant_1",
+        liveEngine: "cascaded",
+      },
+      llmStream: async function* (input) {
+        llmCalls.push(input);
+        if (llmCalls.length === 1) {
+          yield { type: "delta", text: "Turn one." };
+          yield {
+            type: "done",
+            effort: "none",
+            statefulSession: true,
+            sessionInstanceId: "inst_0",
+          };
+          return;
+        }
+        if (llmCalls.length === 2) {
+          yield { type: "delta", text: "Turn two." };
+          yield { type: "done", effort: "none", statefulSession: false };
+          return;
+        }
+        yield { type: "delta", text: "Turn three." };
+        yield {
+          type: "done",
+          effort: "none",
+          statefulSession: true,
+          sessionInstanceId: "inst_1",
+        };
+      },
+      tts: {
+        synthesize: async () => ({
+          pcm: syntheticSpeechPcm(0.1),
+          sampleRate: 24_000,
+        }),
+      },
+    });
+
+    const iter = session.events()[Symbol.asyncIterator]();
+    session.respond();
+    await collectUntil(iter, (ev) => ev.type === "response_finished");
+    session.respond();
+    await collectUntil(iter, (ev) => ev.type === "response_finished");
+    session.respond();
+    await collectUntil(iter, (ev) => ev.type === "response_finished");
+
+    expect(llmCalls).toHaveLength(3);
+    expect(llmCalls[0]!.sessionKey).toBe(
+      "voice-live:vs_epoch_rotate_on_unseed:0",
+    );
+    expect(llmCalls[1]!.sessionKey).toBe(
+      "voice-live:vs_epoch_rotate_on_unseed:0",
+    );
+    expect(llmCalls[1]!.expectedSessionInstanceId).toBe("inst_0");
+    // Turn 2 transitioned seeded -> unseeded, so Turn 3 MUST rotate to epoch 1.
+    expect(llmCalls[2]!.sessionKey).toBe(
+      "voice-live:vs_epoch_rotate_on_unseed:1",
+    );
+    expect(llmCalls[2]!.expectedSessionInstanceId).toBeUndefined();
+    expect(llmCalls[2]!.input).toContain("Seeded context alpha.");
+    expect(llmCalls[2]!.input).toContain("ASSISTANT: Turn two.");
+
+    await session.close();
+  });
 });

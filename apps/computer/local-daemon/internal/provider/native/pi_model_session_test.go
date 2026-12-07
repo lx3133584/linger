@@ -600,4 +600,48 @@ func TestPiModelSessionsReuseRotateAbortAndLimits(t *testing.T) {
 			t.Fatalf("post-close err = %v, want ErrModelSessionMismatch", err)
 		}
 	})
+
+	t.Run("propagates_provider_endpoints_strata_pin_and_local_engine_telemetry", func(t *testing.T) {
+		agentDir := t.TempDir()
+		modelsJSON := `{"providers":{"localmodels":{"baseUrl":"http://127.0.0.1:18100/v1"}}}`
+		if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sessions := &PiModelSessions{}
+		defer sessions.Close()
+		rt := PiModelRuntime{
+			Executable: exe,
+			Environment: map[string]string{
+				fixtureEnvKey:         "pi-model-session",
+				"PI_CODING_AGENT_DIR": agentDir,
+				piStrataPinEnvKey:     "1",
+			},
+			Dir:         t.TempDir(),
+			Root:        filepath.Join(t.TempDir(), "pi-sessions"),
+			LocalEngine: "llamacpp",
+		}
+		ans, err := sessions.Run(t.Context(), rt, PiModelCall{
+			Session:      "live:telemetry",
+			Instructions: "Rules.",
+			Input:        "hello",
+		})
+		if err != nil || !ans.SessionRetained {
+			t.Fatalf("telemetry turn = %+v, err=%v", ans, err)
+		}
+		sessions.mu.Lock()
+		sess := sessions.sessions["live:telemetry"]
+		sessions.mu.Unlock()
+		if sess == nil {
+			t.Fatal("expected retained piModelSession")
+		}
+		if sess.localEngine != "llama.cpp" {
+			t.Fatalf("localEngine = %q, want llama.cpp", sess.localEngine)
+		}
+		if !sess.proc.strataPinActive {
+			t.Fatal("expected strataPinActive to be true")
+		}
+		if got := sess.proc.providerEndpoints["localmodels"]; got.BaseURL != "http://127.0.0.1:18100/v1" {
+			t.Fatalf("providerEndpoints[localmodels] = %+v, want BaseURL http://127.0.0.1:18100/v1", got)
+		}
+	})
 }

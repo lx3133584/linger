@@ -640,4 +640,40 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 			t.Fatalf("heavy turn = %+v, err=%v (want retired, empty instanceID)", heavyAns, err)
 		}
 	})
+
+	t.Run("registers_claude_model_residents_for_unconfirmed_stop_recovery", func(t *testing.T) {
+		found := false
+		for _, store := range residentStores() {
+			if store == claudeModelResidents {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatal("claudeModelResidents is not registered in residentStores()")
+		}
+		released := false
+		proc, err := startClaudeModelProcess(
+			profileInvocation(program, nil, map[string]string{fixtureEnvKey: "claude-model-session"}),
+			workDir,
+			nil,
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("startClaudeModelProcess: %v", err)
+		}
+		proc.releaseTemp = func() error {
+			released = true
+			return nil
+		}
+		proc.res.bind(filepath.Join(rootDir, "held-claude-model"), Profile{Program: program})
+		claudeModelResidents.hold(proc)
+		stopped, stopErr := StopAllParkedResidents()
+		if stopErr != nil || stopped < 1 {
+			t.Fatalf("StopAllParkedResidents = (%d, %v), want >=1 and nil err", stopped, stopErr)
+		}
+		if !released {
+			t.Fatal("expected held claudeModelProcess releaseTemp to run on StopAllParkedResidents")
+		}
+	})
 }

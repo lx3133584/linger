@@ -64,6 +64,7 @@ type PiModelRuntime struct {
 	Root                string
 	ManagedMCPExtension string
 	ConfigDigest        string
+	LocalEngine         string
 	Logger              *slog.Logger
 }
 
@@ -124,6 +125,7 @@ type piModelSession struct {
 	opTemp        *localworkspace.OperationTemp
 	proc          *piProcess
 	model         string
+	localEngine   string
 	contextWindow int
 	maxTokens     int
 	turns         int
@@ -152,6 +154,7 @@ func piModelSessionSignature(runtime PiModelRuntime, call PiModelCall) string {
 		runtime.Dir,
 		runtime.ManagedMCPExtension,
 		runtime.ConfigDigest,
+		normalizePiLocalEngine(runtime.LocalEngine),
 		envPart,
 		modePart,
 		call.Instructions,
@@ -493,17 +496,20 @@ func startPiModelSession(
 	proc.sessionDir = opTemp.Path
 	proc.cancel = procCancel
 	proc.releaseTemp = releaseResources
+	proc.providerEndpoints = piLoadProviderEndpoints(piAgentDirFromEnv(childEnvironment(env)))
+	proc.strataPinActive = strings.TrimSpace(env[piStrataPinEnvKey]) != ""
 	proc.res.bind(opTemp.Path, profile)
 	proc.run()
 
 	sess := &piModelSession{
-		key:       call.Session,
-		signature: signature,
-		opTemp:    opTemp,
-		proc:      proc,
-		model:     strings.TrimSpace(runtime.Model),
-		logger:    logger,
-		lastUsed:  time.Now(),
+		key:         call.Session,
+		signature:   signature,
+		opTemp:      opTemp,
+		proc:        proc,
+		model:       strings.TrimSpace(runtime.Model),
+		localEngine: normalizePiLocalEngine(runtime.LocalEngine),
+		logger:      logger,
+		lastUsed:    time.Now(),
 	}
 
 	stopWatch := context.AfterFunc(ctx, func() {
@@ -593,6 +599,8 @@ func (s *piModelSession) runTurn(ctx context.Context, call PiModelCall) (PiModel
 	defer stopWatch()
 
 	turn := newPiTurn(runCtx, cancel, s.proc, s.turns > 0, releaseFence{}, s.logger)
+	turn.strataPinActive = s.proc.strataPinActive
+	turn.localEngine = s.localEngine
 	turn.oneShot = true
 	turn.contextWindow = s.contextWindow
 	turn.maxTokens = s.maxTokens

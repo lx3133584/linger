@@ -69,6 +69,7 @@ func (m ModelInvoker) piSessionInvoke(
 		Root:                sessions.Root,
 		ManagedMCPExtension: m.PiMCPExtension,
 		ConfigDigest:        configDigest,
+		LocalEngine:         request.LocalEngine,
 	}, native.PiModelCall{
 		Session:                   request.SessionKey,
 		ExpectedSessionInstanceID: request.ExpectedSessionInstanceID,
