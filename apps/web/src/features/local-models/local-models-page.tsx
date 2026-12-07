@@ -2132,7 +2132,6 @@ function Library({
 
       {dialog?.kind === "advanced" ? (
         <AdvancedDialog
-          isLocalDesktop={isLocalDesktop}
           onClose={() => setDialog(null)}
           tenantId={tenantId}
           view={view}

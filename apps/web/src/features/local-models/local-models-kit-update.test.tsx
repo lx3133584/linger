@@ -49,16 +49,6 @@ const sevenAvailableEngines = {
   "whisper.cpp": "b5454",
 };
 
-const sevenCurrentEnginesPrev = {
-  "llama.cpp": "b12973",
-  "llama.cpp-mix": "b12757-mix-ef2df21",
-  "llama.cpp-prism": "prism-b12178-03ec600",
-  polystrata: "0.2.20-poly.9",
-  "speech.cpp": "0.11.3",
-  strata: "0.1.49.2",
-  "whisper.cpp": "b5454",
-};
-
 function renderWithRuntime(
   element: React.ReactNode,
   runtime = createTestTeamHubRuntime(),
@@ -568,36 +558,37 @@ describe("LocalModelsKitDetailsSection", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows version, origin badge, Check for updates, and Roll back only when active", async () => {
+  function kitServer(
+    initial: LocalModelsKitUpdateView["status"],
+    afterCheck: LocalModelsKitUpdateView["status"],
+  ) {
     const runtime = createTestTeamHubRuntime();
     const actions: unknown[] = [];
+    let status = initial;
     runtime.server.on(
       "GET",
       kitUpdatePath,
       (): LocalModelsKitUpdateView => ({
         computer_id: computerId,
         online: true,
-        status: {
-          auto_check_enabled: true,
-          checked_at: "2026-12-06T09:00:00Z",
-          current_origin: "active",
-          current_version: "0.2.0",
-          last_applied_at: "2026-12-05T09:00:00Z",
-          state: "up_to_date",
-        },
+        status,
         supported: true,
         viewer_is_owner: true,
       }),
     );
     runtime.server.on("POST", kitActionsPath, ({ body }) => {
+      const action = (body as { action: "apply" | "check" | "rollback" })
+        .action;
       actions.push(body);
-      return {
-        accepted: true,
-        action: (body as { action: "check" | "rollback" }).action,
-        computer_id: computerId,
-      };
+      if (action === "check") status = afterCheck;
+      return { accepted: true, action, computer_id: computerId };
     });
+    return { actions, runtime };
+  }
 
+  const renderSection = (
+    runtime: ReturnType<typeof createTestTeamHubRuntime>,
+  ) =>
     renderWithRuntime(
       <LocalModelsKitDetailsSection
         tenantId={tenantId}
@@ -606,270 +597,94 @@ describe("LocalModelsKitDetailsSection", () => {
       runtime,
     );
 
-    expect(await screen.findByText("0.2.0")).toBeInTheDocument();
-    expect(screen.getByText("Updated")).toBeInTheDocument();
-    expect(screen.getByText("Up to date")).toBeInTheDocument();
-    // Gracefully omits Runtime engines drawer when older Daemon does not report current_engines.
-    expect(
-      screen.queryByRole("button", { name: /Runtime engines/i }),
-    ).not.toBeInTheDocument();
+  it("offers only Check for updates, then Update once a check finds one", async () => {
+    const available = {
+      auto_check_enabled: true,
+      available_version: "0.2.0",
+      current_origin: "bundled" as const,
+      current_version: "0.1.0",
+      state: "available" as const,
+    };
+    // A banner may already know of the update; the dialog still checks first.
+    const { actions, runtime } = kitServer(available, available);
+    renderSection(runtime);
 
-    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-    await waitFor(() => expect(actions).toContainEqual({ action: "check" }));
-
-    const rollback = screen.getByRole("button", {
-      name: "Roll back to previous",
+    const check = await screen.findByRole("button", {
+      name: "Check for updates",
     });
-    // Single click opens inline confirmation without firing POST yet.
-    fireEvent.click(rollback);
-    expect(
-      screen.getByRole("group", { name: "Roll back local models engine?" }),
-    ).toBeInTheDocument();
-    expect(actions).toEqual([{ action: "check" }]);
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(screen.queryByText("0.1.0")).toBeNull();
 
-    // Cancelling closes confirmation without posting rollback.
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(check);
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
     expect(
-      screen.queryByRole("group", { name: "Roll back local models engine?" }),
-    ).not.toBeInTheDocument();
-    expect(actions).toEqual([{ action: "check" }]);
-
-    // Clicking Check for updates clears any open rollback confirmation.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Roll back to previous" }),
-    );
-    expect(
-      screen.getByRole("group", { name: "Roll back local models engine?" }),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-    expect(
-      screen.queryByRole("group", { name: "Roll back local models engine?" }),
-    ).not.toBeInTheDocument();
+      screen.queryByRole("button", { name: "Check for updates" }),
+    ).toBeNull();
     await waitFor(() =>
-      expect(
-        actions.filter(
-          (entry) => (entry as { action?: string }).action === "check",
-        ),
-      ).toHaveLength(2),
+      expect(actions).toEqual([{ action: "check" }, { action: "apply" }]),
     );
+  });
 
-    // Confirming fires rollback.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Roll back to previous" }),
+  it("says it is up to date after a check that finds nothing, until the dialog opens again", async () => {
+    const { actions, runtime } = kitServer(
+      {
+        auto_check_enabled: true,
+        current_origin: "bundled",
+        current_version: "0.1.0",
+        state: "idle",
+      },
+      {
+        auto_check_enabled: true,
+        current_origin: "bundled",
+        current_version: "0.1.0",
+        state: "up_to_date",
+      },
     );
+    renderSection(runtime);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check for updates" }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent("Up to date");
+    expect(
+      screen.queryByRole("button", { name: "Check for updates" }),
+    ).toBeNull();
+    expect(actions).toEqual([{ action: "check" }]);
+
+    cleanup();
+    renderSection(runtime);
+    expect(
+      await screen.findByRole("button", { name: "Check for updates" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("rolls back an applied update only after confirmation", async () => {
+    const upToDate = {
+      auto_check_enabled: true,
+      current_origin: "active" as const,
+      current_version: "0.2.0",
+      state: "up_to_date" as const,
+    };
+    const { actions, runtime } = kitServer(upToDate, upToDate);
+    renderSection(runtime);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Roll back to previous" }),
+    );
+    expect(
+      screen.getByRole("group", { name: "Roll back local models engine?" }),
+    ).toBeInTheDocument();
+    expect(actions).toEqual([]);
     const confirmRollback = screen.getByRole("button", {
       name: "Confirm rollback",
     });
     expect(confirmRollback).toHaveAttribute("data-voice-risk", "confirm");
     fireEvent.click(confirmRollback);
-    await waitFor(() => expect(actions).toContainEqual({ action: "rollback" }));
+    await waitFor(() => expect(actions).toEqual([{ action: "rollback" }]));
   });
 
-  it("renders collapsed-by-default Runtime engines drawer with grouped versions and Copy in up_to_date state", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    const originalClipboard = Object.getOwnPropertyDescriptor(
-      navigator,
-      "clipboard",
-    );
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-      writable: true,
-    });
-    try {
-      const runtime = createTestTeamHubRuntime();
-      runtime.server.on(
-        "GET",
-        kitUpdatePath,
-        (): LocalModelsKitUpdateView => ({
-          computer_id: computerId,
-          online: true,
-          status: {
-            auto_check_enabled: true,
-            current_engines: sevenAvailableEngines,
-            current_origin: "active",
-            current_version: "0.1.0.dev113",
-            state: "up_to_date",
-          },
-          supported: true,
-          viewer_is_owner: true,
-        }),
-      );
-
-      renderWithRuntime(
-        <LocalModelsKitDetailsSection
-          tenantId={tenantId}
-          view={sampleModelsView}
-        />,
-        runtime,
-      );
-
-      const toggle = await screen.findByRole("button", {
-        name: /Runtime engines/i,
-      });
-      expect(toggle).toHaveAttribute("aria-expanded", "false");
-      expect(screen.getByText("7 installed")).toBeInTheDocument();
-      expect(screen.queryByText("Text inference")).not.toBeInTheDocument();
-
-      fireEvent.click(toggle);
-      expect(toggle).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByText("Text inference")).toBeInTheDocument();
-      expect(screen.getByText("Voice & audio")).toBeInTheDocument();
-      expect(screen.getByText("PolyStrata")).toBeInTheDocument();
-      expect(screen.getByText("0.2.20-poly.10-hotfix")).toBeInTheDocument();
-      expect(screen.getByText("whisper.cpp")).toBeInTheDocument();
-      expect(screen.getByText("b5454")).toBeInTheDocument();
-      expect(screen.getByText("speech.cpp")).toBeInTheDocument();
-      expect(screen.getByText("0.11.3")).toBeInTheDocument();
-      // Up-to-date view renders no update arrow diff.
-      expect(screen.queryByText("\u2192")).not.toBeInTheDocument();
-
-      fireEvent.click(screen.getByRole("button", { name: "Copy versions" }));
-      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-      const copiedText = String(writeText.mock.calls[0]?.[0] ?? "");
-      expect(copiedText).toContain("Computer: Jenny Mac");
-      expect(copiedText).toContain(
-        "Local models engine: 0.1.0.dev113 (Updated)",
-      );
-      expect(copiedText).toContain("PolyStrata: 0.2.20-poly.10-hotfix");
-      expect(copiedText).toContain("whisper.cpp: b5454");
-      expect(await screen.findByText("Copied")).toBeInTheDocument();
-    } finally {
-      if (originalClipboard) {
-        Object.defineProperty(navigator, "clipboard", originalClipboard);
-      } else {
-        Reflect.deleteProperty(navigator, "clipboard");
-      }
-    }
-  });
-
-  it("falls back to execCommand copy inside an open dialog when navigator.clipboard is unavailable", async () => {
-    const originalClipboard = Object.getOwnPropertyDescriptor(
-      navigator,
-      "clipboard",
-    );
-    const originalExecCommand = Object.getOwnPropertyDescriptor(
-      document,
-      "execCommand",
-    );
-    let copiedValue = "";
-    const execCommand = vi.fn((command: string) => {
-      if (command !== "copy") return false;
-      const textarea = document.querySelector("dialog[open] textarea");
-      copiedValue =
-        textarea instanceof HTMLTextAreaElement ? textarea.value : "";
-      return true;
-    });
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: undefined,
-      writable: true,
-    });
-    Object.defineProperty(document, "execCommand", {
-      configurable: true,
-      value: execCommand,
-      writable: true,
-    });
-    try {
-      const runtime = createTestTeamHubRuntime();
-      runtime.server.on(
-        "GET",
-        kitUpdatePath,
-        (): LocalModelsKitUpdateView => ({
-          computer_id: computerId,
-          online: true,
-          status: {
-            auto_check_enabled: true,
-            current_engines: sevenAvailableEngines,
-            current_origin: "active",
-            current_version: "0.1.0.dev113",
-            state: "up_to_date",
-          },
-          supported: true,
-          viewer_is_owner: true,
-        }),
-      );
-
-      renderWithRuntime(
-        <dialog open>
-          <LocalModelsKitDetailsSection
-            tenantId={tenantId}
-            view={sampleModelsView}
-          />
-        </dialog>,
-        runtime,
-      );
-
-      fireEvent.click(
-        await screen.findByRole("button", { name: /Runtime engines/i }),
-      );
-      const copyButton = screen.getByRole("button", { name: "Copy versions" });
-      copyButton.focus();
-      fireEvent.click(copyButton);
-
-      await waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
-      expect(copiedValue).toContain("Computer: Jenny Mac");
-      expect(copiedValue).toContain("PolyStrata: 0.2.20-poly.10-hotfix");
-      expect(await screen.findByText("Copied")).toBeInTheDocument();
-      expect(document.activeElement).toBe(copyButton);
-    } finally {
-      if (originalClipboard) {
-        Object.defineProperty(navigator, "clipboard", originalClipboard);
-      } else {
-        Reflect.deleteProperty(navigator, "clipboard");
-      }
-      if (originalExecCommand) {
-        Object.defineProperty(document, "execCommand", originalExecCommand);
-      } else {
-        Reflect.deleteProperty(document, "execCommand");
-      }
-    }
-  });
-
-  it("shows current -> target diff in Runtime engines drawer when an update is available", async () => {
-    const runtime = createTestTeamHubRuntime();
-    runtime.server.on(
-      "GET",
-      kitUpdatePath,
-      (): LocalModelsKitUpdateView => ({
-        computer_id: computerId,
-        online: true,
-        status: {
-          auto_check_enabled: true,
-          available_engines: sevenAvailableEngines,
-          available_version: "0.1.0.dev113",
-          current_engines: sevenCurrentEnginesPrev,
-          current_origin: "bundled",
-          current_version: "0.1.0.dev112",
-          state: "available",
-        },
-        supported: true,
-        viewer_is_owner: true,
-      }),
-    );
-
-    renderWithRuntime(
-      <LocalModelsKitDetailsSection
-        tenantId={tenantId}
-        view={sampleModelsView}
-      />,
-      runtime,
-    );
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: /Runtime engines/i }),
-    );
-    expect(screen.getByText("0.2.20-poly.9")).toBeInTheDocument();
-    expect(screen.getByText("0.2.20-poly.10-hotfix")).toBeInTheDocument();
-    expect(screen.getByText("b12973")).toBeInTheDocument();
-    expect(screen.getByText("b12977")).toBeInTheDocument();
-    expect(screen.getByText("0.1.49.2")).toBeInTheDocument();
-    expect(screen.getByText("0.1.59.1")).toBeInTheDocument();
-    // Exactly 3 engines changed (PolyStrata, llama.cpp, Strata).
-    expect(screen.getAllByText("\u2192")).toHaveLength(3);
-  });
-
-  it("hides Roll back when origin is bundled and shows localized error on refusal", async () => {
+  it("keeps Check for updates and explains a refused check", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.server.on(
       "GET",
@@ -894,25 +709,21 @@ describe("LocalModelsKitDetailsSection", () => {
         "Another update is running",
       ),
     );
+    renderSection(runtime);
 
-    renderWithRuntime(
-      <LocalModelsKitDetailsSection
-        tenantId={tenantId}
-        view={sampleModelsView}
-      />,
-      runtime,
-    );
-
-    expect(await screen.findByText("Bundled")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Roll back to previous" }),
     ).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check for updates" }),
+    );
     expect(
       await screen.findByText(
         "Another local models engine update is already in progress.",
       ),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Check for updates" }),
+    ).toBeVisible();
   });
 });

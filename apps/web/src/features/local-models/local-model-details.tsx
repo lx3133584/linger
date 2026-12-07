@@ -52,11 +52,7 @@ import {
   poolUnaccountedBytes,
   type ModelEntry,
 } from "./local-models-rules";
-import {
-  AdvancedStorageFact,
-  ModelStorageFact,
-  selectCodeText,
-} from "./model-storage-location";
+import { ModelStorageFact, selectCodeText } from "./model-storage-location";
 
 /** Category colors from the Nature palette, one per model holding memory. */
 const segmentColors = ["bg-rain-500", "bg-lichen-500", "bg-sun-500"] as const;
@@ -560,12 +556,10 @@ function PoolBar({
 
 /** Memory and hardware of one Computer, for people who want the numbers. */
 export function AdvancedDialog({
-  isLocalDesktop = false,
   onClose,
   tenantId,
   view,
 }: {
-  isLocalDesktop?: boolean;
   onClose: () => void;
   tenantId?: string;
   view: LocalModelsView;
@@ -665,13 +659,7 @@ export function AdvancedDialog({
                   {host.os_label}
                 </Fact>
               ) : null}
-              {host.engine_label ? (
-                <Fact label={t(m.factEngine)}>{host.engine_label}</Fact>
-              ) : null}
-              <Fact
-                bordered={Boolean(host.os_label || host.engine_label)}
-                label={t(m.factMemory)}
-              >
+              <Fact bordered={Boolean(host.os_label)} label={t(m.factMemory)}>
                 {formatGigabytes(host.ram_total_bytes, t)}
               </Fact>
               {host.gpus.map((gpu) => (
@@ -685,11 +673,6 @@ export function AdvancedDialog({
               <Fact label={t(m.factFreeDisk)}>
                 {formatGigabytes(host.disk_free_bytes, t)}
               </Fact>
-              <AdvancedStorageFact
-                host={host}
-                isLocalDesktop={isLocalDesktop}
-                viewerIsOwner={view.viewer_is_owner}
-              />
             </div>
           </section>
         ) : null}

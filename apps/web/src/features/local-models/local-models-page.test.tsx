@@ -5631,7 +5631,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(setup([withStorage]));
     await findModels();
 
-    // The page's storage entry only opens the folder; the path stays in Details.
+    // The page's storage entry only opens the folder.
     expect(screen.getByText("Model storage")).toBeVisible();
     expect(screen.queryByText(modelsDir)).not.toBeInTheDocument();
     fireEvent.click(
@@ -5639,11 +5639,11 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     );
     await waitFor(() => expect(openFolder).toHaveBeenCalledOnce());
 
-    // AdvancedDialog -> Hardware also shows Model storage beside Free disk.
+    // The Computer's details no longer repeat the storage folder.
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
-    expect(within(dialog).getByText("Model storage")).toBeVisible();
-    expect(within(dialog).getByText(modelsDir)).toBeVisible();
+    expect(within(dialog).queryByText("Model storage")).toBeNull();
+    expect(within(dialog).queryByText(modelsDir)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
 
     // Expanded model facts show actual disk_bytes (19.2 GB), primary_path, Reveal button, and 2 files toggle.

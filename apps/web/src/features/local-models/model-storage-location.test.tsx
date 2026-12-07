@@ -17,7 +17,6 @@ import {
 } from "./desktop-model-storage";
 import { localModelsMessages as m } from "./local-models.messages";
 import {
-  AdvancedStorageFact,
   ModelStorageFact,
   ModelStorageSummaryRow,
   displayStorageFileName,
@@ -324,20 +323,5 @@ describe("ModelStorageFact", () => {
       <ModelStorageFact isLocalDesktop model={model} viewerIsOwner={false} />,
     );
     expect(container).toBeEmptyDOMElement();
-  });
-
-  it("renders AdvancedStorageFact inside Hardware details for owners only", () => {
-    const host = {
-      ...labView().computer.host!,
-      models_dir: dir,
-      models_dir_exists: true,
-    };
-    installDesktopStorage("darwin");
-    render(<AdvancedStorageFact host={host} isLocalDesktop viewerIsOwner />);
-    expect(screen.getByText("Model storage")).toBeVisible();
-    expect(screen.getByText(dir)).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Open in Finder" }),
-    ).toBeVisible();
   });
 });

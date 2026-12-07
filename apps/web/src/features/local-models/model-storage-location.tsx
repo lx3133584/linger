@@ -26,7 +26,6 @@ import {
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
   LocalModel,
-  LocalModelHost,
   LocalModelStorageFile,
   LocalModelsView,
 } from "./local-models-queries";
@@ -300,51 +299,6 @@ export function ModelStorageSummaryRow({
           {t(storageErrorMessage(error))}
         </p>
       ) : null}
-    </div>
-  );
-}
-
-/**
- * Global model storage fact row inside `AdvancedDialog -> Hardware` beside
- * `Free disk`. Covers offline and no-pool states as well as normal hardware inspection.
- */
-export function AdvancedStorageFact({
-  host,
-  isLocalDesktop = false,
-  viewerIsOwner,
-}: {
-  readonly host: LocalModelHost;
-  readonly isLocalDesktop?: boolean;
-  readonly viewerIsOwner: boolean;
-}) {
-  const t = useT();
-  if (!viewerIsOwner || !host.models_dir) return null;
-
-  const storageBridge = isLocalDesktop ? desktopModelStorage() : undefined;
-  const platform = isLocalDesktop ? desktopPlatform() : undefined;
-  const folderMissing = host.models_dir_exists === false;
-
-  return (
-    <div
-      className="flex flex-col gap-1.5 border-t border-border/70 py-2 text-sm sm:flex-row sm:items-start sm:gap-3"
-      data-advanced-model-storage=""
-    >
-      <span className="w-28 shrink-0 pt-0.5 text-xs font-medium text-muted-foreground">
-        {t(m.factModelStorage)}
-      </span>
-      <StoragePathControl
-        actionDisabled={folderMissing}
-        actionLabel={storageBridge ? t(openFolderMessage(platform)) : undefined}
-        actionTitle={
-          folderMissing ? t(m.storageCreatedOnFirstDownload) : undefined
-        }
-        inlineHint={
-          folderMissing ? t(m.storageCreatedOnFirstDownload) : undefined
-        }
-        layout="stacked"
-        onAction={storageBridge ? () => storageBridge.openFolder() : undefined}
-        path={host.models_dir}
-      />
     </div>
   );
 }
