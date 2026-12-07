@@ -83,7 +83,7 @@ describe("LocalModelsKitUpdateBanner", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders collapsed single-row banner without raw hashes, expands Details on click, and sends apply on Update", async () => {
+  it("renders a single-row banner without raw hashes or Details, and sends apply on Update", async () => {
     const runtime = createTestTeamHubRuntime();
     const receivedActions: unknown[] = [];
     runtime.server.on(
@@ -139,32 +139,9 @@ describe("LocalModelsKitUpdateBanner", () => {
       screen.queryByText(/0\.2\.20-poly\.10-hotfix/),
     ).not.toBeInTheDocument();
 
-    const detailsButton = screen.getByRole("button", { name: "Details" });
-    expect(detailsButton).toHaveAttribute("aria-expanded", "false");
-    expect(detailsButton).toHaveAttribute("aria-controls");
-
-    fireEvent.click(detailsButton);
-    expect(detailsButton).toHaveAttribute("aria-expanded", "true");
-    // Expanding Details allows the first summary bullet to wrap without clipping.
-    expect(summary).not.toHaveClass("truncate");
     expect(
-      screen.getByText("Included runtime components (7)"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("0.1.0.dev113")).toBeInTheDocument();
-    expect(screen.getByText("PolyStrata")).toBeInTheDocument();
-    expect(screen.getByText("0.2.20-poly.10-hotfix")).toBeInTheDocument();
-    expect(screen.getByText("llama.cpp")).toBeInTheDocument();
-    expect(screen.getByText("b12977")).toBeInTheDocument();
-    expect(screen.getByText("whisper.cpp")).toBeInTheDocument();
-    expect(screen.getByText("b5454")).toBeInTheDocument();
-    expect(screen.getByText("speech.cpp")).toBeInTheDocument();
-    expect(screen.getByText("0.11.3")).toBeInTheDocument();
-
-    // Collapsing hides the disclosure panel cleanly.
-    fireEvent.click(detailsButton);
-    expect(detailsButton).toHaveAttribute("aria-expanded", "false");
-    expect(summary).toHaveClass("truncate");
-    expect(screen.queryByText("0.1.0.dev113")).not.toBeInTheDocument();
+      screen.queryByRole("button", { name: "Details" }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() => expect(receivedActions).toEqual([{ action: "apply" }]));
@@ -209,9 +186,6 @@ describe("LocalModelsKitUpdateBanner", () => {
     expect(await screen.findByText(zhFirst)).toBeInTheDocument();
     expect(screen.queryByText("Faster prompt prefill")).not.toBeInTheDocument();
     expect(screen.queryByText(zhSecond)).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "\u8be6\u60c5" }));
-    expect(screen.getByText(zhSecond)).toBeInTheDocument();
   });
 
   it("renders incompatible notice with warning tokens and no Update button", async () => {

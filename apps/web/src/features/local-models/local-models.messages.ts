@@ -615,12 +615,6 @@ export const localModelsMessages = defineMessages("localModels", {
   kitUpdateAvailableTitle: "New update available",
   kitUpdateAvailableSummaryFallback:
     "Faster local inference and runtime stability improvements.",
-  kitUpdateActionDetails: "Details",
-  kitUpdateIncludedComponents: {
-    one: "Included runtime component ({count})",
-    other: "Included runtime components ({count})",
-  },
-  kitUpdateDetailsHeading: "Update details",
   kitUpdateActionUpdate: "Update",
   kitUpdateActionUpdating: "Updating…",
   kitUpdateActionCheck: "Check for updates",

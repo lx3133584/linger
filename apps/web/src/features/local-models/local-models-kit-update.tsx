@@ -367,13 +367,11 @@ function useLocalModelsKitAction(tenantId: string, computerId: string) {
 }
 
 function KitUpdateBannerBody({
-  detailsOpen,
   isAutoRollback,
   notes,
   status,
   t,
 }: {
-  detailsOpen: boolean;
   isAutoRollback: boolean;
   notes: readonly string[];
   status: LocalModelsKitUpdateStatus;
@@ -404,12 +402,7 @@ function KitUpdateBannerBody({
               </span>
             ) : null}
           </div>
-          <p
-            className={cn(
-              "text-xs text-muted-foreground",
-              !detailsOpen && "truncate",
-            )}
-          >
+          <p className="truncate text-xs text-muted-foreground">
             {bannerSummaryCopy(notes, t)}
           </p>
         </>
@@ -563,96 +556,6 @@ function KitUpdateBannerBody({
   }
 }
 
-function KitUpdateDisclosurePanel({
-  availableVersion,
-  engines,
-  extraNotes,
-  panelId,
-  t,
-}: {
-  availableVersion?: string;
-  engines: readonly RuntimeEngineEntry[];
-  extraNotes: readonly string[];
-  panelId: string;
-  t: Translate;
-}) {
-  return (
-    <div
-      className="mt-3 border-t border-border/70 pt-3"
-      data-kit-update-details=""
-      id={panelId}
-    >
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-medium text-muted-foreground">
-          {engines.length > 0
-            ? t(m.kitUpdateIncludedComponents, { count: engines.length })
-            : t(m.kitUpdateDetailsHeading)}
-        </span>
-        {availableVersion ? (
-          <span className="rounded-md bg-card px-2 py-0.5 font-(family-name:--app-font-mono) text-xs tabular-nums text-muted-foreground ring-1 ring-border/70">
-            {availableVersion}
-          </span>
-        ) : null}
-      </div>
-
-      {extraNotes.length > 0 ? (
-        <ul className="mb-2.5 space-y-1 text-xs text-muted-foreground">
-          {extraNotes.map((line) => (
-            <li className="flex items-start gap-2" key={line}>
-              <span
-                aria-hidden
-                className="mt-1.5 size-1 shrink-0 rounded-full bg-muted-foreground/50"
-              />
-              <span>{line}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {engines.length > 0 ? (
-        <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
-          <dl className="grid grid-cols-1 divide-y divide-border/50 sm:grid-cols-2 sm:divide-y-0">
-            {engines.map((entry, index) => (
-              <div
-                className={cn(
-                  "flex min-w-0 items-center justify-between gap-3 px-3 py-2",
-                  index >= 2 && "sm:border-t sm:border-border/50",
-                  index % 2 === 1 && "sm:border-l sm:border-border/50",
-                )}
-                key={entry.key}
-              >
-                <dt className="shrink-0 text-xs font-medium text-foreground">
-                  {entry.label}
-                </dt>
-                <dd
-                  className="min-w-0 truncate text-right font-(family-name:--app-font-mono) text-xs tabular-nums text-muted-foreground"
-                  title={entry.version}
-                >
-                  {entry.version}
-                </dd>
-              </div>
-            ))}
-            {engines.length % 2 === 1 ? (
-              <div
-                aria-hidden
-                className={cn(
-                  "hidden sm:block sm:border-l sm:border-border/50",
-                  engines.length > 2 && "sm:border-t sm:border-border/50",
-                )}
-              />
-            ) : null}
-          </dl>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * Actionable banner shown on the Local model tab only to the Computer owner
- * when the Computer is online, supports decoupled localmodels kit updates, and
- * has an update, progress, incompatibility, rollback, or failure to report.
- */
 export function LocalModelsKitUpdateBanner({
   computerId,
   offline,
@@ -669,8 +572,6 @@ export function LocalModelsKitUpdateBanner({
     localModelsKitUpdateQueryOptions(client, tenantId, computerId),
   );
   const action = useLocalModelsKitAction(tenantId, computerId);
-  const [detailsOpenFor, setDetailsOpenFor] = useState<string | null>(null);
-  const detailsPanelId = useId();
 
   const view = query.data;
   const status = view?.status;
@@ -699,14 +600,6 @@ export function LocalModelsKitUpdateBanner({
   const isTransferring = TRANSFER_STATES.has(status.state);
 
   const notes = selectReleaseNotes(status.release_notes, translation.language);
-  const availableEngines = buildRuntimeEngineEntries(status.available_engines);
-  const extraNotes = notes.slice(1, 4);
-  const hasDisclosure =
-    status.state === "available" &&
-    (Boolean(status.available_version) ||
-      availableEngines.length > 0 ||
-      extraNotes.length > 0);
-  const detailsOpen = hasDisclosure && detailsOpenFor === computerId;
 
   return (
     <section
@@ -752,7 +645,6 @@ export function LocalModelsKitUpdateBanner({
 
           <div className="min-w-0 flex-1 space-y-0.5">
             <KitUpdateBannerBody
-              detailsOpen={detailsOpen}
               isAutoRollback={isAutoRollback}
               notes={notes}
               status={status}
@@ -762,30 +654,6 @@ export function LocalModelsKitUpdateBanner({
         </div>
 
         <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
-          {hasDisclosure ? (
-            <button
-              aria-controls={detailsPanelId}
-              aria-expanded={detailsOpen}
-              className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
-              onClick={() =>
-                setDetailsOpenFor((current) =>
-                  current === computerId ? null : computerId,
-                )
-              }
-              type="button"
-            >
-              <span>{t(m.kitUpdateActionDetails)}</span>
-              <Icon
-                className={cn(
-                  "transition-transform duration-150 motion-reduce:transition-none",
-                  detailsOpen && "rotate-180",
-                )}
-                icon={ArrowDown01Icon}
-                size={13}
-              />
-            </button>
-          ) : null}
-
           {status.state === "available" ? (
             <button
               aria-busy={pendingAction === "apply" || undefined}
@@ -844,18 +712,6 @@ export function LocalModelsKitUpdateBanner({
           ) : null}
         </div>
       </div>
-
-      {detailsOpen ? (
-        <AutoHeight appear>
-          <KitUpdateDisclosurePanel
-            availableVersion={status.available_version}
-            engines={availableEngines}
-            extraNotes={extraNotes}
-            panelId={detailsPanelId}
-            t={t}
-          />
-        </AutoHeight>
-      ) : null}
 
       {action.isError ? (
         <div className="mt-2.5">

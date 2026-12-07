@@ -1707,11 +1707,6 @@
     "kitUpdateBannerRegion": "本地模型引擎更新",
     "kitUpdateAvailableTitle": "有新更新可用",
     "kitUpdateAvailableSummaryFallback": "提升本地模型推理性能与运行稳定性。",
-    "kitUpdateActionDetails": "详情",
-    "kitUpdateIncludedComponents": {
-      "other": "包含的运行组件（{count}）"
-    },
-    "kitUpdateDetailsHeading": "更新详情",
     "kitUpdateActionUpdate": "更新",
     "kitUpdateActionUpdating": "正在更新…",
     "kitUpdateActionCheck": "检查更新",
