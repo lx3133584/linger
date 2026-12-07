@@ -119,7 +119,6 @@ export function AccountMenu({
     (actor) => actor.tenant_id === tenantId,
   );
   const name = currentActor?.display_name || identity.account.email;
-  const identifier = identity.account.email;
   const inSettings = settingsOpen;
   const desktop = useDesktopUpdate();
   const t = useT();
@@ -169,9 +168,6 @@ export function AccountMenu({
         <>
           <p className="truncate text-sm font-semibold" title={name}>
             {name}
-          </p>
-          <p className="truncate text-xs text-app-muted" title={identifier}>
-            {identifier}
           </p>
           {desktop ? (
             <div className="mt-2 text-xs">
