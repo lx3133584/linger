@@ -54,8 +54,6 @@ const api: LingerDesktopApi = {
     syncEmail: () => ipcRenderer.invoke(IPC.localAccountSyncEmail),
     syncPassword: (password) =>
       ipcRenderer.invoke(IPC.localAccountSyncPassword, password),
-    changeEmail: (email) =>
-      ipcRenderer.invoke(IPC.localAccountChangeEmail, email),
   },
   localServer: {
     owned: () => ipcRenderer.invoke(IPC.localServerOwned),

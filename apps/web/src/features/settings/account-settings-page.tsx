@@ -1,52 +1,24 @@
-import { Tick02Icon } from "@hugeicons/core-free-icons";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 
-import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  syncDesktopLocalAccountEmail,
-  requireDesktopLocalAccountChange,
-  useDesktopLocalAccount,
-} from "@/features/auth/desktop-local-account";
-import {
-  teamHubIdentityQueryKey,
-  teamHubSessionQueryKey,
-} from "@/features/rooms/room-queries";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
-import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import type { TeamHubAccountProfile } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
-import {
-  AccountProfileHero,
-  isDefaultLoginEmail,
-} from "./account-profile-hero";
-import {
-  accountProfileQueryKey,
-  accountProfileQueryOptions,
-} from "./account-profile-queries";
+import { AccountProfileHero } from "./account-profile-hero";
+import { accountProfileQueryOptions } from "./account-profile-queries";
 import { accountSettingsMessages } from "./account-settings.messages";
 import { ApiKeysSettings } from "./api-keys-settings";
-import { ChangeAccountDialog } from "./change-account-dialog";
 import { SettingsPageHeading } from "./settings-page-heading";
 import { settingsMessages } from "./settings.messages";
 
-/** Settings › Account: the unified user card (profile + credentials) and API keys. */
+/** Settings › Account: the unified user card (profile + account ID) and API keys. */
 export function AccountSettingsPage() {
   const t = useT();
   const { client } = useTeamHubRuntime();
-  const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
   const accountQuery = useQuery(accountProfileQueryOptions(client, tenantId));
-  const [changeAccountOpen, setChangeAccountOpen] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  // In the desktop app on this computer's Linger, the desktop changes the
-  // email with the password it keeps, which the person may never have seen;
-  // elsewhere TeamHub asks for the current one.
-  const changeEmailWithSavedPassword = useDesktopLocalAccount()?.changeEmail;
 
   return (
     <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
@@ -76,71 +48,11 @@ export function AccountSettingsPage() {
         <AccountProfileHero
           account={accountQuery.data}
           client={client}
-          onChangeAccountClick={() => {
-            setStatusMessage(null);
-            setChangeAccountOpen(true);
-          }}
           tenantId={tenantId}
         />
       )}
 
-      {statusMessage ? (
-        <p
-          className="-mt-3 flex items-center gap-2 text-sm text-app-success"
-          role="status"
-        >
-          <Icon icon={Tick02Icon} size={16} />
-          {statusMessage}
-        </p>
-      ) : null}
-
       <ApiKeysSettings />
-
-      {changeAccountOpen && accountQuery.data ? (
-        <ChangeAccountDialog
-          changeEmail={async ({ currentPassword, newEmail }) => {
-            if (changeEmailWithSavedPassword) {
-              await requireDesktopLocalAccountChange(
-                changeEmailWithSavedPassword(newEmail),
-              );
-              return { email: newEmail };
-            }
-            return teamHubData(
-              client.api.POST("/v0/account/email", {
-                body: {
-                  current_password: currentPassword,
-                  new_email: newEmail,
-                },
-              }),
-            );
-          }}
-          requiresCurrentPassword={!changeEmailWithSavedPassword}
-          currentEmail={accountQuery.data.email}
-          isDefaultEmail={isDefaultLoginEmail(accountQuery.data.email)}
-          onChanged={(email) => {
-            queryClient.setQueryData<TeamHubAccountProfile>(
-              accountProfileQueryKey(tenantId),
-              (previous) => (previous ? { ...previous, email } : previous),
-            );
-            setStatusMessage(
-              t(accountSettingsMessages.accountUpdated, { email }),
-            );
-            void Promise.all([
-              syncDesktopLocalAccountEmail(),
-              queryClient.invalidateQueries({
-                queryKey: accountProfileQueryKey(tenantId),
-              }),
-              queryClient.invalidateQueries({
-                queryKey: teamHubIdentityQueryKey,
-              }),
-              queryClient.invalidateQueries({
-                queryKey: teamHubSessionQueryKey,
-              }),
-            ]);
-          }}
-          onClose={() => setChangeAccountOpen(false)}
-        />
-      ) : null}
     </div>
   );
 }

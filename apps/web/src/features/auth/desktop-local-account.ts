@@ -1,19 +1,8 @@
 import { useEffect, useState } from "react";
 
-import { TeamHubError } from "@/features/teamhub/teamhub-error";
-
 export type DesktopLocalAccountSignIn =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
-
-export type DesktopLocalAccountChange =
-  | { readonly ok: true }
-  | {
-      readonly ok: false;
-      readonly code?: string;
-      readonly message: string;
-      readonly status?: number;
-    };
 
 // The desktop app's sign-in with the owner account of the Linger it installed
 // on this computer (`window.lingerDesktop.localAccount`). The desktop reads
@@ -22,28 +11,6 @@ export type DesktopLocalAccountChange =
 export interface DesktopLocalAccount {
   available(): Promise<boolean>;
   signIn(): Promise<DesktopLocalAccountSignIn>;
-  syncEmail?(): Promise<void>;
-  // Change the sign-in email with the password the desktop keeps, so the page
-  // never asks for it; older desktop builds lack it.
-  changeEmail?(email: string): Promise<DesktopLocalAccountChange>;
-}
-
-/**
- * Throws a change the desktop could not make; a refusal from TeamHub is a
- * TeamHubError with its code, as if the page had asked TeamHub itself.
- */
-export async function requireDesktopLocalAccountChange(
-  change: Promise<DesktopLocalAccountChange>,
-): Promise<void> {
-  const result = await change;
-  if (result.ok) return;
-  throw result.code && result.status
-    ? new TeamHubError({
-        code: result.code,
-        message: result.message,
-        status: result.status,
-      })
-    : new Error(result.message);
 }
 
 function desktopLocalAccount(): DesktopLocalAccount | undefined {
@@ -51,12 +18,6 @@ function desktopLocalAccount(): DesktopLocalAccount | undefined {
     ? undefined
     : (window as { lingerDesktop?: { localAccount?: DesktopLocalAccount } })
         .lingerDesktop?.localAccount;
-}
-
-export async function syncDesktopLocalAccountEmail(): Promise<void> {
-  const api = desktopLocalAccount();
-  if (!api?.syncEmail) return;
-  await api.syncEmail().catch(() => undefined);
 }
 
 // How often the page asks again whether the desktop can still sign it in:

@@ -3785,43 +3785,6 @@ export class LocalServerModule implements Module {
     }
   }
 
-  // Changes the owner's sign-in email from Settings with the saved password,
-  // so the person never needs to know it, then local-account.json takes the
-  // email TeamHub returned. Sessions stay valid, so the window stays signed in.
-  async changeAccountEmail(next: string): Promise<void> {
-    const record = await this.#windowRecord();
-    if (!record)
-      throw new Error(
-        "This window is not showing the Linger on this computer.",
-      );
-    const account = await this.account();
-    let email: string;
-    try {
-      email = await changeOwnerEmail(
-        await this.#serverIdentity(record.home, record.origin),
-        account.email,
-        account.password,
-        next,
-        this.#options.fetch,
-      );
-    } catch (error) {
-      this.#ctx?.log.warn("local_server.email_change_failed", {
-        ...(error instanceof PasswordChangeError
-          ? { status: error.status }
-          : error instanceof SignInRejectedError
-            ? { status: error.status, step: "sign_in" }
-            : { reason: unverifiedReason(error) }),
-      });
-      if (error instanceof PasswordChangeError) throw error;
-      throw new Error(signInFailure(error), { cause: error });
-    }
-    await writeLocalLoginEmail(
-      { root: path.join(record.home, "instances", LOCAL_INSTANCE) },
-      email,
-    );
-    this.#ctx?.log.info("local_server.email_changed");
-  }
-
   // Refreshes local-account.json with the owner email verified directly from
   // this installation's TeamHub server (never trusts an email from the page).
   async syncAccountEmail(): Promise<void> {
@@ -8411,17 +8374,14 @@ async function verifyLocalPassword(
   }
 }
 
-// A password or sign-in email change TeamHub refused, with its status, its
-// error code and what the person can do about it.
+// A password change TeamHub refused, with what the person can do about it.
 export class PasswordChangeError extends Error {
-  readonly code: string | undefined;
   readonly status: number;
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string) {
     super(message);
     this.name = "PasswordChangeError";
     this.status = status;
-    this.code = code;
   }
 }
 
@@ -8437,81 +8397,7 @@ export const changeOwnerPassword = async (
   current: string,
   next: string,
   fetcher: typeof fetch = fetch,
-): Promise<void> =>
-  withOwnerSession(server, email, current, fetcher, async (post) => {
-    const answer = await post("/v0/account/password", {
-      current_password: current,
-      new_password: next,
-    });
-    if (answer.status === 204) return;
-    const code = await errorCode(answer);
-    throw new PasswordChangeError(
-      answer.status,
-      (answer.status === 400 && code === "INVALID_CURRENT_PASSWORD") ||
-        answer.status === 401
-        ? "The saved password no longer works. Log in with your email and password."
-        : answer.status === 400
-          ? "Use 8–256 characters without control characters."
-          : answer.status === 429
-            ? "Too many password changes. Try again in a few minutes."
-            : `Couldn't change the password (${answer.status}).`,
-      code,
-    );
-  });
-
-// Changes the owner's sign-in email the same way, with the saved password,
-// and returns the email TeamHub now holds. TeamHub keeps every session.
-export const changeOwnerEmail = async (
-  server: LocalServerIdentity,
-  email: string,
-  current: string,
-  next: string,
-  fetcher: typeof fetch = fetch,
-): Promise<string> =>
-  withOwnerSession(server, email, current, fetcher, async (post) => {
-    const answer = await post("/v0/account/email", {
-      current_password: current,
-      new_email: next,
-    });
-    if (answer.ok) {
-      const changed = ((await answer.json()) as { email?: unknown })?.email;
-      if (typeof changed === "string" && changed) return changed;
-      throw new Error("Linger did not return the new sign-in email.");
-    }
-    const code = await errorCode(answer);
-    throw new PasswordChangeError(
-      answer.status,
-      (answer.status === 400 && code === "INVALID_CURRENT_PASSWORD") ||
-        answer.status === 401
-        ? "The saved password no longer works. Log in with your email and password."
-        : answer.status === 429
-          ? "Too many changes. Try again in a few minutes."
-          : `Couldn't change the sign-in email (${answer.status}).`,
-      code,
-    );
-  });
-
-const errorCode = async (answer: Response): Promise<string | undefined> => {
-  try {
-    const code = ((await answer.json()) as { error?: { code?: unknown } })
-      ?.error?.code;
-    return typeof code === "string" ? code : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-// Proves the server, opens a session of its own with the owner's password,
-// runs change with it and always logs that session out.
-const withOwnerSession = async <T>(
-  server: LocalServerIdentity,
-  email: string,
-  current: string,
-  fetcher: typeof fetch,
-  change: (
-    post: (route: string, body?: unknown) => Promise<Response>,
-  ) => Promise<T>,
-): Promise<T> => {
+): Promise<void> => {
   await proveLocalServer(server, fetcher);
   const post = (route: string, body?: unknown, cookie?: string) =>
     fetcher(new URL(route, server.teamhub), {
@@ -8541,7 +8427,31 @@ const withOwnerSession = async <T>(
     .join("; ");
   if (!cookie) throw new Error("Signing in to Linger failed");
   try {
-    return await change((route, body) => post(route, body, cookie));
+    const answer = await post(
+      "/v0/account/password",
+      { current_password: current, new_password: next },
+      cookie,
+    );
+    if (answer.status === 204) return;
+    let code: unknown;
+    try {
+      code = ((await answer.json()) as { error?: { code?: unknown } })?.error
+        ?.code;
+    } catch {
+      code = undefined;
+    }
+    throw new PasswordChangeError(
+      answer.status,
+      answer.status === 400 && code === "INVALID_CURRENT_PASSWORD"
+        ? "The saved password no longer works. Log in with your email and password."
+        : answer.status === 400
+          ? "Use 8–256 characters without control characters."
+          : answer.status === 429
+            ? "Too many password changes. Try again in a few minutes."
+            : answer.status === 401
+              ? "The saved password no longer works. Log in with your email and password."
+              : `Couldn't change the password (${answer.status}).`,
+    );
   } finally {
     // The session opened for the change is not kept.
     await post("/v0/auth/logout", undefined, cookie)

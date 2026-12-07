@@ -121,27 +121,9 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
     "{account}. Agent access and source cleanup stay on Apps.",
   disconnect: "Disconnect",
 
-  // Credentials: sign-in account and password
-  loginAccount: "Sign-in",
-  copySignInAccount: "Copy sign-in account",
-  changeAccount: "Change account",
-  changeAccountTitle: "Change sign-in account",
-  changeAccountDescription: "Replace the generated email with one you prefer.",
-  changeAccountCustomDescription:
-    "Change the email address used to sign in to this Linger.",
-  newSignInEmail: "New sign-in email",
-  newSignInEmailPlaceholder: "name@example.com",
-  showPassword: "Show password",
-  hidePassword: "Hide password",
-  changeAccountNote:
-    "You stay signed in on this device and keep all local data. Use the new account next time you sign in elsewhere.",
-  saveAccount: "Save account",
-  enterValidEmail: "Enter a valid email address.",
-  emailMatchesCurrent: "This matches your current sign-in account.",
-  emailAlreadyInUse: "This account is already in use.",
-  invalidCurrentPassword: "Current password is incorrect.",
-  accountUpdated: "Sign-in account updated to {email}",
-  currentPassword: "Current password",
+  // Account ID: the email this account signs in with
+  loginAccount: "Account ID",
+  copySignInAccount: "Copy account ID",
 
   // API keys
   apiKeys: "API keys",

@@ -98,7 +98,7 @@ describe("Settings surfaces", () => {
     );
 
     expect(
-      await screen.findByRole("button", { name: "Change account" }),
+      await screen.findByRole("button", { name: "Copy account ID" }),
     ).toBeVisible();
     expect(screen.getByTestId("location")).toHaveTextContent(
       "/t/tenant-northstar/settings/account",
@@ -147,11 +147,10 @@ describe("Settings surfaces", () => {
     ).toHaveLength(1);
     expect(screen.getByText("jenny@northstar.example")).toBeVisible();
     expect(
-      screen.getByRole("button", { name: "Copy sign-in account" }),
+      screen.getByRole("button", { name: "Copy account ID" }),
     ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Change account" }),
-    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Change account" })).toBeNull();
+    expect(screen.getByText("Account ID")).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Change password" }),
     ).toBeNull();

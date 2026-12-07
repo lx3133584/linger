@@ -52,12 +52,10 @@ function DefaultTag({ label }: { label: string }) {
 export function AccountProfileHero({
   account,
   client,
-  onChangeAccountClick,
   tenantId,
 }: {
   account: TeamHubAccountProfile;
   client: TeamHubClient;
-  onChangeAccountClick: () => void;
   tenantId: string;
 }) {
   const t = useT();
@@ -308,9 +306,6 @@ export function AccountProfileHero({
                 </span>
               </Button>
             ) : null}
-            <Button className="bg-card" onClick={onChangeAccountClick}>
-              {t(accountSettingsMessages.changeAccount)}
-            </Button>
           </div>
         </div>
       </div>

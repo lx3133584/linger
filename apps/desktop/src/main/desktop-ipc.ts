@@ -8,7 +8,6 @@ import {
   type DesktopSettings,
   type DesktopUpdateState,
   type DesktopVersionInfo,
-  type LocalAccountChange,
   type LocalAccountSignIn,
   type WorkspaceGrantView,
 } from "../shared/api.js";
@@ -277,40 +276,6 @@ export class DesktopIpcModule implements Module {
         return { ok: false, message };
       }
     });
-    // Only the window's own server reaches these: the saved password never
-    // leaves the main process, and a refusal returns TeamHub's code.
-    const changeAccount =
-      (change: (value: string) => Promise<void>, event: string) =>
-      async (value: unknown): Promise<LocalAccountChange> => {
-        if (typeof value !== "string" || !value.trim())
-          return { ok: false, message: "Enter a value." };
-        try {
-          await change(value);
-          return { ok: true };
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          ctx.log.warn(event, { error: message });
-          // A refusal from TeamHub (PasswordChangeError) has both.
-          const { code, status } = error as {
-            code?: unknown;
-            status?: unknown;
-          };
-          return {
-            ok: false,
-            message,
-            ...(typeof status === "number" ? { status } : {}),
-            ...(typeof code === "string" ? { code } : {}),
-          };
-        }
-      };
-    handle(
-      IPC.localAccountChangeEmail,
-      changeAccount(
-        (email) => localServer.changeAccountEmail(email.trim()),
-        "local_server.account_email_change_failed",
-      ),
-    );
     handle(IPC.localAccountSyncEmail, async (): Promise<void> => {
       try {
         await localServer.syncAccountEmail();
