@@ -8,6 +8,10 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import {
+  inlineNameButtonClassName,
+  inlineNameInputClassName,
+} from "@/components/ui/inline-name";
 import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
 import { AvatarEditButton } from "@/features/rooms/members/avatar-edit-button";
 import {
@@ -31,12 +35,7 @@ import { accountSettingsMessages } from "./account-settings.messages";
 import background from "./profile-background.png";
 import { prepareProfileImage } from "./profile-image";
 
-const DEFAULT_DISPLAY_NAMES = new Set(["owner", "admin"]);
 const DEFAULT_LOGIN_EMAIL = "admin@gmail.com";
-
-export function isDefaultDisplayName(name: string): boolean {
-  return DEFAULT_DISPLAY_NAMES.has(name.trim().toLowerCase());
-}
 
 export function isDefaultLoginEmail(email: string): boolean {
   return email.trim().toLowerCase() === DEFAULT_LOGIN_EMAIL;
@@ -55,14 +54,12 @@ export function AccountProfileHero({
   client,
   onChangeAccountClick,
   onChangePasswordClick,
-  onEditNameClick,
   tenantId,
 }: {
   account: TeamHubAccountProfile;
   client: TeamHubClient;
   onChangeAccountClick: () => void;
   onChangePasswordClick: () => void;
-  onEditNameClick: () => void;
   tenantId: string;
 }) {
   const t = useT();
@@ -74,6 +71,8 @@ export function AccountProfileHero({
   const avatarInput = useRef<HTMLInputElement>(null);
   const backgroundInput = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(account.name);
   const [processing, setProcessing] = useState(false);
   const [imageError, setImageError] = useState("");
   const [copiedEmail, setCopiedEmail] = useState(false);
@@ -97,6 +96,7 @@ export function AccountProfileHero({
       ),
     onSuccess: async (next) => {
       queryClient.setQueryData(accountProfileQueryKey(tenantId), next);
+      setEditing(false);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: teamHubIdentityQueryKey }),
         queryClient.invalidateQueries({
@@ -129,6 +129,16 @@ export function AccountProfileHero({
     }
   }
 
+  function saveName() {
+    const next = name.trim();
+    if (!next || next === account.name) {
+      setName(account.name);
+      setEditing(false);
+      return;
+    }
+    update.mutate({ name: next });
+  }
+
   async function copyEmail() {
     if (!account.email) return;
     try {
@@ -145,7 +155,6 @@ export function AccountProfileHero({
     }, 1800);
   }
 
-  const showDefaultNameTag = isDefaultDisplayName(account.name);
   const showDefaultEmailTag = isDefaultLoginEmail(account.email);
 
   return (
@@ -173,7 +182,7 @@ export function AccountProfileHero({
         </div>
       </div>
 
-      {/* Identity header: overlapping avatar + display name + modal edit button */}
+      {/* Identity header: overlapping avatar + display name */}
       <div className="flex flex-wrap items-end justify-between gap-4 bg-card px-6 pb-[22px]">
         <div className="flex min-w-0 flex-1 items-end gap-4">
           <div className="relative -mt-8 shrink-0 rounded-[17px] bg-card p-1 shadow-[0_1px_4px_rgba(26,25,23,0.07),0_0_0_1px_rgba(26,25,23,0.04)]">
@@ -201,29 +210,50 @@ export function AccountProfileHero({
           </div>
 
           <div className="min-w-0 flex-1 pt-3">
-            <div className="flex flex-col gap-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2
-                  className="min-w-0 max-w-full truncate text-xl font-[580] leading-[26px] tracking-[-0.02em] text-foreground"
+            {/* Edited in place as an Agent's name is: Enter or leaving the
+                field saves, Escape cancels. */}
+            {editing ? (
+              <input
+                // eslint-disable-next-line jsx-a11y/no-autofocus -- the field replaces the name the person just clicked
+                autoFocus
+                aria-label={t(accountSettingsMessages.profileDisplayName)}
+                className={`text-xl font-[580] leading-[26px] tracking-[-0.02em] text-foreground ${inlineNameInputClassName}`}
+                disabled={busy}
+                maxLength={120}
+                onBlur={saveName}
+                onChange={(event) => setName(event.target.value)}
+                onKeyDown={(event) => {
+                  // Enter that confirms an IME candidate does not save.
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter") event.currentTarget.blur();
+                  if (event.key === "Escape") {
+                    setName(account.name);
+                    setEditing(false);
+                  }
+                }}
+                value={name}
+              />
+            ) : (
+              <h2 className="max-w-full text-xl font-[580] leading-[26px] tracking-[-0.02em] text-foreground">
+                <button
+                  aria-label={t(accountSettingsMessages.editDisplayName, {
+                    name: account.name,
+                  })}
+                  className={`text-left ${inlineNameButtonClassName}`}
+                  disabled={busy}
+                  onClick={() => {
+                    setName(account.name);
+                    setEditing(true);
+                    update.reset();
+                  }}
                   title={account.name}
+                  type="button"
                 >
                   {account.name}
-                </h2>
-                {showDefaultNameTag ? (
-                  <DefaultTag label={t(accountSettingsMessages.defaultTag)} />
-                ) : null}
-              </div>
-              <p className="text-[12.5px] leading-[18px] text-muted-foreground">
-                {t(accountSettingsMessages.displayNameCaption)}
-              </p>
-            </div>
+                </button>
+              </h2>
+            )}
           </div>
-        </div>
-
-        <div className="shrink-0 pb-1">
-          <Button disabled={busy} onClick={onEditNameClick}>
-            {t(accountSettingsMessages.editName)}
-          </Button>
         </div>
       </div>
 

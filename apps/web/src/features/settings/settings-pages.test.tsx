@@ -1,12 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineGlobalProperty } from "@/test/global-properties";
@@ -48,50 +41,47 @@ beforeEach(() => {
 });
 
 describe("Settings surfaces", () => {
-  it("saves the display name through a modal dialog without changing the overview", async () => {
+  it("saves the display name in place without changing the overview", async () => {
     const runtime = await testRuntime();
     const before = await runtime.client.getPersonalProfile("tenant-northstar");
-    const saved = {
-      ...(await accountProfile(runtime)),
-      name: "Jenny Card",
-      name_user_managed: true,
-    };
+    const profile = await accountProfile(runtime);
+    const saved = { ...profile, name: "Jenny Card", name_user_managed: true };
     const patch = vi.fn(() => saved);
     runtime.server.on("PATCH", "/v0/tenants/{tenantId}/account-profile", patch);
     renderSettings(runtime);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit name" }));
-    const dialog = screen.getByRole("dialog", { name: "Edit name" });
-    const nameField = within(dialog).getByRole("textbox", {
-      name: "Display name",
-    });
-    const saveButton = within(dialog).getByRole("button", { name: "Save" });
-    // Unchanged value keeps Save disabled.
-    expect(saveButton).toBeDisabled();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: `Edit display name ${profile.name}`,
+      }),
+    );
+    const nameField = screen.getByRole("textbox", { name: "Display name" });
+    // Leaving the field blank or unchanged saves nothing.
     fireEvent.change(nameField, { target: { value: "   " } });
-    expect(saveButton).toBeDisabled();
-    fireEvent.change(nameField, { target: { value: "Jenny Card" } });
-    expect(saveButton).toBeEnabled();
+    fireEvent.blur(nameField);
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: `Edit display name ${profile.name}` }),
+    );
     runtime.server.on(
       "GET",
       "/v0/tenants/{tenantId}/account-profile",
       () => saved,
     );
-    fireEvent.submit(nameField.closest("form")!);
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "Edit name" }),
-      ).not.toBeInTheDocument(),
-    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Display name" }), {
+      target: { value: "Jenny Card" },
+    });
+    fireEvent.blur(screen.getByRole("textbox", { name: "Display name" }));
+    expect(
+      await screen.findByRole("button", {
+        name: "Edit display name Jenny Card",
+      }),
+    ).toBeVisible();
     expect(patch).toHaveBeenCalledWith(
       expect.objectContaining({
         body: { name: "Jenny Card" },
         params: { tenantId: "tenant-northstar" },
       }),
     );
-    expect(
-      screen.getByRole("heading", { level: 2, name: "Jenny Card" }),
-    ).toBeVisible();
-    expect(await screen.findByText("Display name updated")).toBeVisible();
     expect(await runtime.client.getPersonalProfile("tenant-northstar")).toEqual(
       before,
     );
@@ -147,9 +137,10 @@ describe("Settings surfaces", () => {
     ).toBeVisible();
     const profile = await accountProfile(runtime);
     expect(
-      await screen.findByRole("heading", { level: 2, name: profile.name }),
+      await screen.findByRole("button", {
+        name: `Edit display name ${profile.name}`,
+      }),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Edit name" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Change cover" })).toBeVisible();
     expect(
       screen.getAllByRole("button", { name: "Upload profile photo" }),
@@ -174,7 +165,7 @@ describe("Settings surfaces", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows Default tags only for default name and email and guards Enter during IME composition", async () => {
+  it("tags only a default email and does not save on an IME Enter", async () => {
     const runtime = await testRuntime();
     const initial = {
       ...(await accountProfile(runtime)),
@@ -182,56 +173,27 @@ describe("Settings surfaces", () => {
       name: "owner",
       name_user_managed: false,
     };
-    const saved = {
-      ...initial,
-      name: "Alex Chen",
-      name_user_managed: true,
-    };
+    const patch = vi.fn(() => ({ ...initial, name: "Alex Chen" }));
     runtime.server.on(
       "GET",
       "/v0/tenants/{tenantId}/account-profile",
       () => initial,
     );
-    const patch = vi.fn(() => saved);
     runtime.server.on("PATCH", "/v0/tenants/{tenantId}/account-profile", patch);
     renderSettings(runtime);
 
-    expect(await screen.findAllByText("Default")).toHaveLength(2);
-    fireEvent.click(screen.getByRole("button", { name: "Edit name" }));
-    const dialog = screen.getByRole("dialog", { name: "Edit name" });
-    const nameField = within(dialog).getByRole("textbox", {
-      name: "Display name",
-    });
-    fireEvent.change(nameField, { target: { value: "Alex Chen" } });
-
-    // Enter during IME composition must be prevented from submitting.
-    const imeEvent = new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      isComposing: true,
-      key: "Enter",
-    });
-    nameField.dispatchEvent(imeEvent);
-    expect(imeEvent.defaultPrevented).toBe(true);
-    expect(patch).not.toHaveBeenCalled();
-
-    runtime.server.on(
-      "GET",
-      "/v0/tenants/{tenantId}/account-profile",
-      () => saved,
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Edit display name owner" }),
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Display name updated")).toBeVisible();
-    expect(
-      screen.queryByRole("dialog", { name: "Edit name" }),
-    ).not.toBeInTheDocument();
-    expect(patch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        body: { name: "Alex Chen" },
-      }),
-    );
-    // Only the default email tag remains once display name is customized.
     expect(screen.getAllByText("Default")).toHaveLength(1);
+    const nameField = screen.getByRole("textbox", { name: "Display name" });
+    fireEvent.change(nameField, { target: { value: "Alex Chen" } });
+    // Enter that confirms an IME candidate keeps the field open.
+    fireEvent.keyDown(nameField, { isComposing: true, key: "Enter" });
+    expect(patch).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Display name" })).toBe(
+      nameField,
+    );
   });
 
   it("submits a valid password change from Account settings", async () => {
