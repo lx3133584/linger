@@ -97,6 +97,71 @@ const TRANSFER_STATES = new Set<LocalModelsKitUpdateStatus["state"]>([
   "activating",
 ]);
 
+const APPLY_FAILURE_ERROR_CODES = new Set<string>([
+  "active_write_failed",
+  "bundled_write_failed",
+  "canceled",
+  "checksum_mismatch",
+  "config_update_failed",
+  "download_failed",
+  "download_http_error",
+  "invalid_download_url",
+  "jobs_busy_timeout",
+  "library_stopping",
+  "live_verify_failed",
+  "lock_failed",
+  "size_mismatch",
+  "smoke_test_failed",
+  "staging_failed",
+  "unpack_verify_failed",
+]);
+
+const PROTOCOL_INCOMPATIBLE_REASONS = new Set<string>([
+  "incompatible_archive_layout",
+  "incompatible_catalog_limit",
+  "incompatible_cli_contract",
+  "incompatible_disk_schema",
+  "incompatible_http_contract",
+]);
+
+const KIT_STATUS_ERROR_MESSAGES: Readonly<Record<string, Message<string>>> = {
+  active_clear_failed: m.kitErrorWriteFailed,
+  active_read_failed: m.kitErrorWriteFailed,
+  active_write_failed: m.kitErrorWriteFailed,
+  bundled_write_failed: m.kitErrorWriteFailed,
+  canceled: m.kitErrorCanceled,
+  channel_mismatch: m.kitErrorVerificationFailed,
+  checksum_mismatch: m.kitErrorPackageVerifyFailed,
+  config_update_failed: m.kitErrorWriteFailed,
+  download_failed: m.kitErrorDownloadFailed,
+  download_http_error: m.kitErrorDownloadFailed,
+  fetch_failed: m.kitErrorFetchFailed,
+  health_check_failed: m.kitErrorHealthCheckFailed,
+  http_status_error: m.kitErrorFetchFailed,
+  invalid_download_url: m.kitErrorDownloadFailed,
+  invalid_feed_url: m.kitErrorFetchFailed,
+  invalid_json: m.kitErrorVerificationFailed,
+  invalid_manifest: m.kitErrorVerificationFailed,
+  invalid_previous_kit: m.kitErrorNoRollbackTarget,
+  invalid_signature: m.kitErrorVerificationFailed,
+  invalid_url: m.kitErrorFetchFailed,
+  jobs_busy_timeout: m.kitErrorBusy,
+  library_stopping: m.kitErrorCanceled,
+  live_verify_failed: m.kitErrorHealthCheckFailed,
+  lock_failed: m.kitErrorBusy,
+  manifest_too_large: m.kitErrorVerificationFailed,
+  missing_previous_kit: m.kitErrorNoRollbackTarget,
+  no_rollback_target: m.kitErrorNoRollbackTarget,
+  response_too_large: m.kitErrorFetchFailed,
+  sequence_rollback: m.kitErrorVerificationFailed,
+  size_mismatch: m.kitErrorPackageVerifyFailed,
+  smoke_test_failed: m.kitErrorHealthCheckFailed,
+  staging_failed: m.kitErrorPackageVerifyFailed,
+  unknown_key_id: m.kitErrorVerificationFailed,
+  unpack_verify_failed: m.kitErrorPackageVerifyFailed,
+  unsupported_schema: m.kitErrorVerificationFailed,
+};
+
 const ENGINE_DISPLAY_META: Readonly<Record<string, RuntimeEngineMeta>> = {
   polystrata: { group: "text", label: "PolyStrata", order: 1 },
   "llama.cpp": { group: "text", label: "llama.cpp", order: 2 },
@@ -288,6 +353,117 @@ function kitOriginLabel(origin: LocalModelsKitOrigin, t: Translate): string {
   }
 }
 
+function incompatibleBannerCopy(
+  status: LocalModelsKitUpdateStatus,
+  t: Translate,
+): { readonly body: string; readonly title: string } {
+  const reason = status.incompatible_reason?.trim();
+  if (reason === "incompatible_linger_version" || reason === "linger_too_old") {
+    return status.min_linger_version
+      ? {
+          body: t(m.kitUpdateIncompatibleBody, {
+            minVersion: status.min_linger_version,
+          }),
+          title: t(m.kitUpdateIncompatibleTitle),
+        }
+      : {
+          body: t(m.kitUpdateIncompatibleLingerMismatchBody),
+          title: t(m.kitUpdateIncompatibleTitleGeneric),
+        };
+  }
+  if (reason === "incompatible_daemon_version") {
+    return {
+      body: t(m.kitUpdateIncompatibleDaemonBody),
+      title: t(m.kitUpdateIncompatibleDaemonTitle),
+    };
+  }
+  if (reason && PROTOCOL_INCOMPATIBLE_REASONS.has(reason)) {
+    return {
+      body: t(m.kitUpdateIncompatibleProtocolBody),
+      title: t(m.kitUpdateIncompatibleProtocolTitle),
+    };
+  }
+  if (reason === "incompatible_runtime_baseline") {
+    return {
+      body: t(m.kitUpdateIncompatibleRuntimeBody),
+      title: t(m.kitUpdateIncompatibleRuntimeTitle),
+    };
+  }
+  if (reason === "unsupported_target") {
+    return {
+      body: t(m.kitUpdateIncompatibleTargetBody),
+      title: t(m.kitUpdateIncompatibleTargetTitle),
+    };
+  }
+  return {
+    body: status.min_linger_version
+      ? t(m.kitUpdateIncompatibleBody, {
+          minVersion: status.min_linger_version,
+        })
+      : t(m.kitUpdateIncompatibleBodyGeneric),
+    title: t(m.kitUpdateIncompatibleTitle),
+  };
+}
+
+function incompatibleStatusSummary(
+  status: LocalModelsKitUpdateStatus,
+  t: Translate,
+): string {
+  const reason = status.incompatible_reason?.trim();
+  if (reason === "incompatible_linger_version" || reason === "linger_too_old") {
+    return status.min_linger_version
+      ? t(m.kitStateIncompatible, { minVersion: status.min_linger_version })
+      : t(m.kitStateIncompatibleLingerMismatch);
+  }
+  if (reason === "incompatible_daemon_version") {
+    return t(m.kitStateIncompatibleDaemon);
+  }
+  if (reason && PROTOCOL_INCOMPATIBLE_REASONS.has(reason)) {
+    return t(m.kitStateIncompatibleProtocol);
+  }
+  if (reason === "incompatible_runtime_baseline") {
+    return t(m.kitStateIncompatibleRuntime);
+  }
+  if (reason === "unsupported_target") {
+    return t(m.kitStateIncompatibleTarget);
+  }
+  return status.min_linger_version
+    ? t(m.kitStateIncompatible, { minVersion: status.min_linger_version })
+    : t(m.kitStateIncompatibleGeneric);
+}
+
+function kitFailureBodyCopy(
+  status: LocalModelsKitUpdateStatus,
+  t: Translate,
+): string {
+  const code = status.error_code?.trim();
+  if (code && Object.hasOwn(KIT_STATUS_ERROR_MESSAGES, code)) {
+    return t(KIT_STATUS_ERROR_MESSAGES[code]!);
+  }
+  return status.error_message || t(m.kitUpdateFailedBody);
+}
+
+function kitAutoRollbackBodyCopy(
+  status: LocalModelsKitUpdateStatus,
+  t: Translate,
+): string {
+  const code = status.error_code?.trim();
+  if (code === "live_verify_failed" || code === "health_check_failed") {
+    return t(m.kitUpdateRolledBackBody);
+  }
+  if (code && Object.hasOwn(KIT_STATUS_ERROR_MESSAGES, code)) {
+    return t(KIT_STATUS_ERROR_MESSAGES[code]!);
+  }
+  return status.error_message || t(m.kitUpdateRolledBackBody);
+}
+
+function failedRetryActionFor(
+  status: LocalModelsKitUpdateStatus,
+): "apply" | "check" {
+  const code = status.error_code?.trim();
+  return code && APPLY_FAILURE_ERROR_CODES.has(code) ? "apply" : "check";
+}
+
 function kitStateSummary(
   status: LocalModelsKitUpdateStatus,
   t: Translate,
@@ -304,9 +480,7 @@ function kitStateSummary(
         ? t(m.kitStateAvailable, { version: status.available_version })
         : t(m.kitStateAvailableGeneric);
     case "incompatible":
-      return status.min_linger_version
-        ? t(m.kitStateIncompatible, { minVersion: status.min_linger_version })
-        : t(m.kitStateIncompatibleGeneric);
+      return incompatibleStatusSummary(status, t);
     case "downloading":
       return t(m.kitStateDownloading);
     case "verifying":
@@ -414,21 +588,17 @@ function KitUpdateBannerBody({
           </p>
         </>
       );
-    case "incompatible":
+    case "incompatible": {
+      const copy = incompatibleBannerCopy(status, t);
       return (
         <>
           <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
-            {t(m.kitUpdateIncompatibleTitle)}
+            {copy.title}
           </p>
-          <p className="text-xs text-muted-foreground">
-            {status.min_linger_version
-              ? t(m.kitUpdateIncompatibleBody, {
-                  minVersion: status.min_linger_version,
-                })
-              : t(m.kitUpdateIncompatibleBodyGeneric)}
-          </p>
+          <p className="text-xs text-muted-foreground">{copy.body}</p>
         </>
       );
+    }
     case "downloading":
       return (
         <>
@@ -525,7 +695,7 @@ function KitUpdateBannerBody({
               : t(m.kitUpdateRolledBackTitleGeneric)}
           </p>
           <p className="text-xs text-muted-foreground">
-            {status.error_message || t(m.kitUpdateRolledBackBody)}
+            {kitAutoRollbackBodyCopy(status, t)}
           </p>
         </>
       ) : (
@@ -554,7 +724,7 @@ function KitUpdateBannerBody({
             {t(m.kitUpdateFailedTitle)}
           </p>
           <p className="text-xs text-muted-foreground">
-            {status.error_message || t(m.kitUpdateFailedBody)}
+            {kitFailureBodyCopy(status, t)}
           </p>
         </>
       );
@@ -818,8 +988,10 @@ export function LocalModelsKitUpdateBanner({
           {status.state === "failed" ? (
             <Button
               disabled={action.isPending}
-              loading={pendingAction === "check"}
-              onClick={() => action.mutate({ action: "check" })}
+              loading={pendingAction === failedRetryActionFor(status)}
+              onClick={() =>
+                action.mutate({ action: failedRetryActionFor(status) })
+              }
               size="compact"
               tone="subtle"
             >
@@ -1161,7 +1333,7 @@ export function LocalModelsKitDetailsSection({
             {relativeTime(status.checked_at, translation)}
           </KitDetailFact>
         ) : null}
-        {status.last_applied_at ? (
+        {status.current_origin === "active" && status.last_applied_at ? (
           <KitDetailFact label={t(m.kitDetailsLastUpdated)}>
             {relativeTime(status.last_applied_at, translation)}
           </KitDetailFact>
@@ -1271,6 +1443,14 @@ export function LocalModelsKitDetailsSection({
               {t(m.kitRollbackCancelAction)}
             </Button>
           </div>
+        </div>
+      ) : null}
+
+      {status.state === "failed" ? (
+        <div className="mt-2.5">
+          <FormFeedback tone="danger">
+            {kitFailureBodyCopy(status, t)}
+          </FormFeedback>
         </div>
       ) : null}
 

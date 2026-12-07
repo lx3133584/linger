@@ -169,8 +169,13 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   human-readable copy (no raw build string or engine hash list on the main
   surface), a restrained light `Update` pill, and a collapsed-by-default
   `Details` disclosure revealing the kit version and 2-column runtime component
-  grid; `LocalModelsKitDetailsSection` mounts inside `AdvancedDialog` with
-  version, origin badge, a collapsed-by-default `Runtime engines` drawer
+  grid, structured `incompatible_reason` copy across Linger, Daemon, protocol,
+  runtime baseline, and platform mismatches, localized `error_code` messages,
+  and stage-aware `Retry` (`apply` for download/verify/activation failures,
+  `check` for discovery failures); `LocalModelsKitDetailsSection` mounts inside
+  `AdvancedDialog` with version, origin badge, `Last updated` gated strictly on
+  `current_origin === "active"`, localized failure detail when `state === "failed"`,
+  a collapsed-by-default `Runtime engines` drawer
   grouping installed text/voice engine versions from `current_engines` (with
   `current → target` diff when an update is available and one-click plain-text
   Copy, omitted gracefully when older Daemons do not report `current_engines`),
