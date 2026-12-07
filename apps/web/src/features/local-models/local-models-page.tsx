@@ -18,13 +18,7 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  Link,
-  useBlocker,
-  useNavigate,
-  useParams,
-  useSearchParams,
-} from "react-router";
+import { Link, useBlocker, useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -43,14 +37,9 @@ import {
   tenantAgentsQueryOptions,
 } from "@/features/rooms/room-queries";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
-import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import { VoiceLocalModelsSection } from "@/features/voice-settings/voice-local-models-section";
-import { VoiceLocalTtsModelsSection } from "@/features/voice-settings/voice-tts-section";
-import { localSpeechQueryOptions } from "@/features/voice-settings/voice-settings-queries";
-import { voiceSettingsMessages } from "@/features/voice-settings/voice-settings.messages";
 import type {
   TeamHubLocalComputerPage,
   TeamHubTenantAgent,
@@ -137,16 +126,12 @@ import {
   type ModelStatus,
 } from "./local-models-rules";
 import { type ByokDraftState, ByokPanel, isByokDraftDirty } from "./byok-panel";
-import {
-  ModelSourceTabs,
-  type ModelsVoiceTabStatus,
-  type ModelsPageTab,
-  useModelSourceSwitch,
-} from "./model-source-panel";
+import { ModelSourceTabs, useModelSourceSwitch } from "./model-source-panel";
 import { normalizeLocalPiModel } from "@/features/rooms/members/use-agent-model-selection";
 import {
   modelSourceQueryKey,
   modelSourceQueryOptions,
+  type ModelSourceMode,
   type ModelSourceStatus,
   type ModelSourceView,
 } from "./model-source-queries";
@@ -431,7 +416,6 @@ function ComputerModels({
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   // Only the owner switches sources, and only their own Computers carry a
   // display name here.
   const hasOwnedSource = displayName !== undefined;
@@ -513,25 +497,10 @@ function ComputerModels({
     tenantId,
   ]);
   const status = source.data?.status;
-  const voicePolicy = useVoiceMediaPolicy(tenantId, hasOwnedSource);
-  const localSpeechEnabled = voicePolicy?.local_speech_enabled === true;
-  const localSpeech = useQuery({
-    ...localSpeechQueryOptions(client, tenantId, computerId),
-    enabled: hasOwnedSource && localSpeechEnabled,
-  });
-  // TeamHub counts an installed model as ready even while the runtime cannot
-  // load it, so the tab reads the Computer's runtime before saying In use.
-  const voiceStatus: ModelsVoiceTabStatus | undefined =
-    localSpeech.data?.available && localSpeech.data.runtime?.state === "error"
-      ? "failed"
-      : voicePolicy?.active_speech_provider === "local" &&
-          voicePolicy.local_speech_ready
-        ? "in-use"
-        : undefined;
-  const [tab, setTab] = useState<ModelsPageTab | null>(null);
+  const [tab, setTab] = useState<ModelSourceMode | null>(null);
   // A Computer on a subscription opens on Local model, which offers the way
   // off it; the Subscription tab is not offered.
-  const shownTab: ModelsPageTab =
+  const shownTab: ModelSourceMode =
     tab ?? (status?.mode === "byok" ? "byok" : "local");
   const piPrewarmedRef = useRef(false);
   const triggerPiPrewarm = useCallback(
@@ -544,7 +513,7 @@ function ComputerModels({
   );
   // Prewarm automatically only when the Computer is already on a Pi-backed
   // source or the user explicitly opened BYOK; Subscription users visiting
-  // Settings › Models (e.g. to check Voice) stay untouched until they act.
+  // Settings › Models stay untouched until they act.
   const piIntentReason: "byok" | "local" | null =
     shownTab === "byok" && (tab === "byok" || status?.mode === "byok")
       ? "byok"
@@ -703,7 +672,7 @@ function ComputerModels({
     />
   ) : null;
 
-  function changeTab(next: ModelsPageTab) {
+  function changeTab(next: ModelSourceMode) {
     setTab(next);
     setRefreshError(null);
     switcher.clearFeedback();
@@ -714,8 +683,7 @@ function ComputerModels({
     }
   }
 
-  const showHeaderUtilities =
-    Boolean(view?.available) && shownTab !== "byok" && shownTab !== "voice";
+  const showHeaderUtilities = Boolean(view?.available) && shownTab !== "byok";
   const showTabsSkeleton =
     !status && hasOwnedSource && !offline && source.isPending;
 
@@ -793,10 +761,7 @@ function ComputerModels({
               <ModelSourceTabs
                 active={status.mode}
                 onChange={changeTab}
-                showVoiceTab={localSpeechEnabled}
                 value={shownTab}
-                voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
-                voiceStatus={voiceStatus}
               />
             ) : (
               <div
@@ -855,27 +820,7 @@ function ComputerModels({
         </p>
       ) : null}
       {feedback}
-      {status && shownTab === "voice" ? (
-        <div className="mt-5 space-y-6">
-          <VoiceLocalModelsSection
-            compact
-            computerId={computerId}
-            computerName={computerName}
-            computerOffline={offline}
-            // Cloud speech is set up in Settings › Voice, on its Cloud tab.
-            onSwitchToCloud={() =>
-              void navigate(`/t/${tenantId}/settings/voice?tab=cloud`)
-            }
-            tenantId={tenantId}
-          />
-          <VoiceLocalTtsModelsSection
-            computerId={computerId}
-            computerName={computerName}
-            computerOffline={offline}
-            tenantId={tenantId}
-          />
-        </div>
-      ) : status && shownTab === "byok" ? (
+      {status && shownTab === "byok" ? (
         <>
           {offline && view ? (
             <Notice>
@@ -919,16 +864,12 @@ function ComputerModels({
             onLocalModelIntent={() => triggerPiPrewarm("local")}
             onRefresh={recheckMemory}
             onSwitchToByok={status ? () => changeTab("byok") : undefined}
-            onSwitchToCloud={() =>
-              void navigate(`/t/${tenantId}/settings/voice?tab=cloud`)
-            }
             onUseForAgents={(modelId) => {
               triggerPiPrewarm("local");
               switcher.request({ local_model_id: modelId, mode: "local" });
             }}
             rechecking={refresh.isPending}
             setDialog={setDialog}
-            showVoiceModels={voicePolicy?.local_speech_enabled === true}
             status={status}
             switching={switching}
             switchingModelId={
@@ -1022,11 +963,9 @@ function Library({
   onLocalModelIntent,
   onRefresh,
   onSwitchToByok,
-  onSwitchToCloud,
   onUseForAgents,
   rechecking,
   setDialog,
-  showVoiceModels = false,
   status,
   switching,
   switchingModelId,
@@ -1041,11 +980,9 @@ function Library({
   onLocalModelIntent?: () => void;
   onRefresh: () => void;
   onSwitchToByok?: () => void;
-  onSwitchToCloud?: () => void;
   onUseForAgents: (modelId: string) => void;
   rechecking: boolean;
   setDialog: (dialog: Dialog | null) => void;
-  showVoiceModels?: boolean;
   status: ModelSourceStatus | undefined;
   switching: boolean;
   switchingModelId: string | undefined;
@@ -2057,29 +1994,6 @@ function Library({
               <EmptyState title={t(m.noModelsTitle)}>
                 {t(m.noModelsBody, { name })}
               </EmptyState>
-              {showVoiceModels ? (
-                <section
-                  aria-label={t(voiceSettingsMessages.modelsTabVoice)}
-                  className="mt-6 grid gap-4"
-                >
-                  <VoiceLocalModelsSection
-                    compact
-                    computerId={computerId}
-                    computerName={name}
-                    computerOffline={offline}
-                    headingLevel="h2"
-                    onSwitchToCloud={onSwitchToCloud}
-                    tenantId={tenantId}
-                  />
-                  <VoiceLocalTtsModelsSection
-                    computerId={computerId}
-                    computerName={name}
-                    computerOffline={offline}
-                    headingLevel="h2"
-                    tenantId={tenantId}
-                  />
-                </section>
-              ) : null}
             </>
           ) : (
             <section aria-label={t(m.title)} className="mt-6 grid gap-6">
@@ -2096,49 +2010,14 @@ function Library({
                   </div>
                 </div>
               ) : null}
-              {availableCatalog.length > 0 || showVoiceModels ? (
+              {availableCatalog.length > 0 ? (
                 <div className="grid gap-4">
                   <h2 className="px-1 text-xs font-medium text-muted-foreground">
                     {t(m.sectionAvailable)}
                   </h2>
-                  {showVoiceModels ? (
-                    <>
-                      {availableCatalog.length > 0 ? (
-                        <div className="grid gap-2">
-                          <h3 className="px-1 text-xs font-medium text-muted-foreground">
-                            {t(m.sectionMainModel)}
-                          </h3>
-                          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                            {availableCatalog.map((group) =>
-                              renderModelGroup(group),
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                      <div className="grid gap-4">
-                        <VoiceLocalModelsSection
-                          compact
-                          computerId={computerId}
-                          computerName={name}
-                          computerOffline={offline}
-                          headingLevel="h3"
-                          onSwitchToCloud={onSwitchToCloud}
-                          tenantId={tenantId}
-                        />
-                        <VoiceLocalTtsModelsSection
-                          computerId={computerId}
-                          computerName={name}
-                          computerOffline={offline}
-                          headingLevel="h3"
-                          tenantId={tenantId}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                      {availableCatalog.map((group) => renderModelGroup(group))}
-                    </div>
-                  )}
+                  <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                    {availableCatalog.map((group) => renderModelGroup(group))}
+                  </div>
                 </div>
               ) : null}
               {sections.spotlightPosition === "afterAvailable"

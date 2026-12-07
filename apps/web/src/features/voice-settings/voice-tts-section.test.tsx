@@ -12,7 +12,6 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubEventSync } from "@/features/rooms/event-sync";
-import { writeTtsEnabled } from "@/features/rooms/voice-control/voice-control-storage";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalTtsModel,
@@ -23,7 +22,6 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { VoiceSettingsPage } from "./voice-settings-page";
 import { groupSystemVoices, resolveSelectedTtsModel } from "./voice-tts-copy";
-import { VoiceTtsSection } from "./voice-tts-section";
 
 const tenantId = "tenant-northstar";
 const computerId = "comp-studio";
@@ -83,7 +81,7 @@ function mossTtsModel(
     languages: ["zh", "en"],
     license: "MOSS-TTS-Nano-License",
     license_url: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
-    name: "MOSS-TTS-Nano-100M",
+    name: "MOSS-TTS-Nano-100M (ONNX)",
     opt_in_only: true,
     ram_estimate_bytes: 1_610_612_736,
     sample_rate: 48_000,
@@ -312,8 +310,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function ttsRow(container: HTMLElement, modelId: string): HTMLElement {
+  const row = container.querySelector(`[data-tts-model="${modelId}"]`);
+  if (!(row instanceof HTMLElement)) throw new Error(`no row ${modelId}`);
+  return row;
+}
+
+async function findTtsRow(
+  container: HTMLElement,
+  modelId: string,
+): Promise<HTMLElement> {
+  return waitFor(() => ttsRow(container, modelId));
+}
+
 describe("VoiceTtsSection inside VoiceSettingsPage", () => {
-  it("lists downloaded TTS models with MOSS first and keeps unavailable downloads in Manage", async () => {
+  it("lists TTS models with MOSS first and System speech last", async () => {
     const fixture = setupTtsFixture({
       view: {
         models: [
@@ -325,24 +336,29 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       },
     });
     renderPage(fixture);
-    const section = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
-    const selector = within(section).getByRole("combobox", { name: "Model" });
-    await waitFor(() => expect(selector).toHaveTextContent(/^Kokoro$/u));
-    fireEvent.click(selector);
+    const section = await screen.findByRole("region", { name: "Speaking" });
+    await findTtsRow(section, "kokoro-v1.0-int8");
     expect(
-      await screen.findByRole("option", { name: "MOSS Multilingual" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual(["MOSS Multilingual", "Kokoro Efficient", "System speech "]);
-    expect(
-      screen.getByRole("option", { name: "Kokoro Efficient" }),
-    ).toHaveAttribute("aria-selected", "true");
-    expect(
-      screen.queryByRole("option", { name: /Qwen3/u }),
-    ).not.toBeInTheDocument();
+      Array.from(section.querySelectorAll("[data-tts-model]")).map((row) =>
+        row.getAttribute("data-tts-model"),
+      ),
+    ).toEqual([
+      "moss-tts-nano-100m",
+      "kokoro-v1.0-int8",
+      "qwen3-tts-0.6b-customvoice",
+      "qwen3-tts-1.7b-customvoice",
+      "system-speech",
+    ]);
+    const kokoroRow = section.querySelector(
+      '[data-tts-model="kokoro-v1.0-int8"]',
+    ) as HTMLElement;
+    expect(within(kokoroRow).getByText("In use")).toBeInTheDocument();
+    const mossRow = ttsRow(section, "moss-tts-nano-100m");
+    fireEvent.click(
+      within(mossRow).getByRole("button", { name: "Standard details" }),
+    );
+    expect(within(mossRow).getByText("MOSS-TTS-Nano")).toBeInTheDocument();
+    expect(within(mossRow).queryByText(/ONNX/u)).toBeNull();
   });
 
   it("does not select another installed TTS model when the saved model ID is absent from the Computer catalog", async () => {
@@ -367,15 +383,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
-    const modelSelector = within(section).getByRole("combobox", {
-      name: "Model",
-    });
-    await waitFor(() =>
-      expect(modelSelector).toHaveTextContent("Not configured"),
-    );
+    const section = await screen.findByRole("region", { name: "Speaking" });
     expect(
       within(section).getByRole("combobox", { name: "Voice" }),
     ).toBeDisabled();
@@ -383,17 +391,11 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       within(section).getByRole("button", { name: "Preview" }),
     ).toBeDisabled();
 
-    fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
-    const modal = await screen.findByRole("dialog", {
-      name: "Manage Text-to-speech models",
-    });
-    const mossArticle = (await within(modal).findByText("MOSS")).closest(
-      "article",
-    );
-    expect(mossArticle).not.toBeNull();
-    expect(within(mossArticle!).queryByText("In use")).toBeNull();
+    const modal = section;
+    const mossArticle = await findTtsRow(modal, "moss-tts-nano-100m");
+    expect(within(mossArticle).queryByText("In use")).toBeNull();
 
-    fireEvent.click(within(modal).getByRole("button", { name: "Use MOSS" }));
+    fireEvent.click(within(mossArticle).getByRole("radio"));
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
         tts_engine: "local",
@@ -403,7 +405,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     );
   });
 
-  it("renders streamlined model list + System speech, expandable specs, speed slider, and inline preview", async () => {
+  it("renders the model list with System speech, expandable specs, and inline preview", async () => {
     const createObjectURL = vi
       .spyOn(URL, "createObjectURL")
       .mockReturnValue("blob:tts-preview");
@@ -441,16 +443,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     const fixture = setupTtsFixture();
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
+    const section = await screen.findByRole("region", { name: "Speaking" });
 
-    // Main card exposes compact Model dropdown + Voice/Preview + Speed without legacy controls
-    await waitFor(() =>
-      expect(
-        within(section).getByRole("combobox", { name: "Model" }),
-      ).toHaveTextContent("Kokoro"),
-    );
+    await findTtsRow(section, "kokoro-v1.0-int8");
     expect(
       within(section).queryByRole("switch", { name: "Read-aloud button" }),
     ).toBeNull();
@@ -469,14 +464,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       within(section).queryByRole("slider", { name: "Volume" }),
     ).toBeNull();
 
-    // Speed slider updates badge and persists directly on the main card
-    const speedSlider = within(section).getByRole("slider", { name: "Speed" });
-    fireEvent.change(speedSlider, { target: { value: "1.25" } });
-    fireEvent.blur(speedSlider);
-    expect(within(section).getByText("1.25x")).toBeInTheDocument();
-    await waitFor(() =>
-      expect(fixture.settingsUpdates).toContainEqual({ tts_speed: 1.25 }),
-    );
+    expect(within(section).queryByRole("slider", { name: "Speed" })).toBeNull();
 
     // Visiting Voice Settings silently pre-warms the selected idle local model
     await waitFor(() =>
@@ -488,46 +476,56 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       ),
     );
 
-    // Inline Preview beside Voice plays bundled static MP3 immediately at the selected speed
+    // Inline Preview beside Voice plays the bundled static MP3 at once
     fireEvent.click(within(section).getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(audioInstances).toHaveLength(1));
     expect(audioInstances[0]?.src).toBe(
       "/voice-previews/kokoro-v1.0-int8/zf_xiaoyi.mp3",
     );
-    expect(audioInstances[0]?.playbackRate).toBeCloseTo(1.25);
+    expect(audioInstances[0]?.playbackRate).toBeCloseTo(1);
     expect(audioInstances[0]?.volume).toBeCloseTo(1);
     expect(fixture.synthesizeRequests).toHaveLength(0);
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(revokeObjectURL).not.toHaveBeenCalled();
 
-    // Opening Manage… shows all local models plus the trailing System speech row in one card
-    fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
-    const modal = await screen.findByRole("dialog", {
-      name: "Manage Text-to-speech models",
-    });
-    const kokoroRow = await within(modal).findByText("Kokoro");
-    expect(kokoroRow).toBeInTheDocument();
-    expect(within(modal).getByText("MOSS")).toBeInTheDocument();
-    expect(within(modal).getByText("Qwen3-TTS 0.6B")).toBeInTheDocument();
-    expect(within(modal).getByText("Qwen3-TTS 1.7B")).toBeInTheDocument();
-    expect(within(modal).getByText("System speech")).toBeInTheDocument();
-
-    // Expand Kokoro row to inspect unified SpecTile / MetaItem details
-    const kokoroArticle = kokoroRow.closest("article");
-    expect(kokoroArticle).not.toBeNull();
-    fireEvent.click(within(modal).getByRole("button", { name: "Kokoro" }));
-    expect(within(kokoroArticle!).getByText("82M")).toBeInTheDocument();
-    expect(within(kokoroArticle!).getByText("Hexgrad")).toBeInTheDocument();
-    expect(within(kokoroArticle!).getByText("onnxruntime")).toBeInTheDocument();
-    expect(within(kokoroArticle!).getByText("CPU only")).toBeInTheDocument();
-    expect(within(kokoroArticle!).getByText("Sentence")).toBeInTheDocument();
+    // Every model is offered by its capability, never its name, in one
+    // radio list that ends with System speech.
+    const radios = within(section)
+      .getAllByRole("radio")
+      .map((radio) => radio.getAttribute("aria-label"));
+    expect(radios).toEqual([
+      "Standard",
+      "Tiny",
+      "Multilingual",
+      "Multilingual · Best quality",
+      "System speech",
+    ]);
+    for (const radio of within(section).getAllByRole("radio")) {
+      expect(radio).not.toHaveTextContent(/Kokoro|MOSS|Qwen/u);
+    }
+    const kokoroArticle = ttsRow(section, "kokoro-v1.0-int8");
     expect(
-      within(kokoroArticle!).getByText("Text-to-speech"),
+      within(kokoroArticle).getByRole("radio", { name: "Tiny" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(kokoroArticle).getByText("2 languages · 129 MB"),
     ).toBeInTheDocument();
+
+    // Expanding the model in use names it and offers only its removal.
+    fireEvent.click(
+      within(kokoroArticle).getByRole("button", { name: "Tiny details" }),
+    );
+    expect(within(kokoroArticle).getByText("Kokoro v1.0")).toBeInTheDocument();
+    expect(
+      within(kokoroArticle).getByRole("button", {
+        name: "Remove from Computer Tiny",
+      }),
+    ).toBeInTheDocument();
+    expect(within(kokoroArticle).queryByRole("link")).toBeNull();
     vi.unstubAllGlobals();
   });
 
-  it("handles MOSS opt-in license review, live progress + cancel, direct GPU download, remove confirmation, and zero-cloning preset defaults inside Manage…", async () => {
+  it("handles MOSS opt-in license review, live progress + cancel, direct GPU download, remove confirmation, and zero-cloning preset defaults inline", async () => {
     const fixture = setupTtsFixture({
       settings: {
         tts_model_id: "moss-tts-nano-100m",
@@ -536,29 +534,19 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
+    const section = await screen.findByRole("region", { name: "Speaking" });
     expect(within(section).queryByText(/GB 45438-2025/u)).toBeNull();
 
-    fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
-    const modal = await screen.findByRole("dialog", {
-      name: "Manage Text-to-speech models",
-    });
-    const mossHeading = await within(modal).findByText("MOSS");
-    const mossArticle = mossHeading.closest("article");
-    expect(mossArticle).not.toBeNull();
-    expect(within(mossArticle!).getByText("48 kHz")).toBeInTheDocument();
-
-    // Expand MOSS row to verify streaming metadata pills
-    fireEvent.click(within(modal).getByRole("button", { name: "MOSS" }));
-    expect(within(mossArticle!).getByText("onnxruntime")).toBeInTheDocument();
-    expect(within(mossArticle!).getByText("Streaming")).toBeInTheDocument();
+    const modal = section;
+    const mossArticle = await findTtsRow(modal, "moss-tts-nano-100m");
+    expect(
+      within(mossArticle).getByText("2 languages · 683 MB"),
+    ).toBeInTheDocument();
 
     // Download MOSS (opt_in_only + commercial_notice opens review modal first)
     fireEvent.click(
       within(modal).getByRole("button", {
-        name: "Download MOSS",
+        name: "Download Standard",
       }),
     );
     const licenseDialog = await screen.findByRole("dialog", {
@@ -585,10 +573,10 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
 
     // After 202 Accepted (before the Computer reports state: "downloading"),
     // the row must hold its Downloading state without flashing back to Download.
-    expect(within(mossArticle!).getByText("Downloading…")).toBeInTheDocument();
+    expect(within(mossArticle).getByText("Downloading…")).toBeInTheDocument();
     expect(
-      within(mossArticle!).queryByRole("button", {
-        name: "Download MOSS",
+      within(mossArticle).queryByRole("button", {
+        name: "Download Standard",
       }),
     ).toBeNull();
 
@@ -622,7 +610,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
 
     const progress = await within(modal).findByRole("progressbar", {
-      name: /MOSS download progress/u,
+      name: "Standard download progress",
     });
     await waitFor(() =>
       expect(progress).toHaveAttribute("aria-valuenow", "50"),
@@ -630,7 +618,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
 
     fireEvent.click(
       within(modal).getByRole("button", {
-        name: "Cancel MOSS",
+        name: "Cancel Standard",
       }),
     );
     await waitFor(() =>
@@ -643,7 +631,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     // Direct download for Qwen3-TTS 0.6B (Apache-2.0, opt_in_only: false)
     fireEvent.click(
       within(modal).getByRole("button", {
-        name: "Download Qwen3-TTS 0.6B",
+        name: "Download Multilingual",
       }),
     );
     await waitFor(() =>
@@ -655,9 +643,11 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     );
 
     // Expand Kokoro (downloaded) and remove with confirmation dialog
-    fireEvent.click(within(modal).getByRole("button", { name: "Kokoro" }));
+    fireEvent.click(
+      within(modal).getByRole("button", { name: "Tiny details" }),
+    );
     const removeButton = await within(modal).findByRole("button", {
-      name: "Remove from Computer Kokoro",
+      name: "Remove from Computer Tiny",
     });
     expect(removeButton).toHaveAttribute("data-voice-risk", "never");
     fireEvent.click(removeButton);
@@ -710,9 +700,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
+    const section = await screen.findByRole("region", { name: "Speaking" });
     expect(
       await within(section).findByText(/GB 45438-2025/u),
     ).toBeInTheDocument();
@@ -764,19 +752,14 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
-    fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
-    const modal = await screen.findByRole("dialog", {
-      name: "Manage Text-to-speech models",
-    });
+    const section = await screen.findByRole("region", { name: "Speaking" });
+    const modal = section;
     expect(
       await within(modal).findByText("Local TTS requires a newer kit"),
     ).toBeInTheDocument();
 
     fireEvent.click(
-      within(modal).getByRole("button", { name: "Use System speech" }),
+      within(modal).getByRole("radio", { name: "System speech" }),
     );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
@@ -785,7 +768,6 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       }),
     );
 
-    fireEvent.click(within(modal).getByRole("button", { name: "Done" }));
     fireEvent.click(within(section).getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
     vi.unstubAllGlobals();
@@ -817,13 +799,8 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
-    fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
-    const modal = await screen.findByRole("dialog", {
-      name: "Manage Text-to-speech models",
-    });
+    const section = await screen.findByRole("region", { name: "Speaking" });
+    const modal = section;
     const noticeRefreshButton = await within(modal).findByRole("button", {
       name: "Refresh",
     });
@@ -869,17 +846,16 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       });
     });
 
-    // Error must surface both on the main card and inside Manage… even though model.state === "idle".
+    // The error surfaces even though model.state === "idle".
     expect(
       await within(modal).findByText("Failed to load"),
     ).toBeInTheDocument();
     expect(within(modal).getByRole("alert")).toHaveTextContent(
       "ONNX runtime DLL failed to initialize",
     );
-    expect(within(section).getAllByRole("alert")).toHaveLength(2);
 
     // Clicking Use on a downloaded model with no default voice switches to local and clears tts_voice: null.
-    fireEvent.click(within(modal).getByRole("button", { name: "Use MOSS" }));
+    fireEvent.click(within(modal).getByRole("radio", { name: "Standard" }));
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
         tts_engine: "local",
@@ -890,7 +866,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
 
     // Clicking Use on System speech clears tts_voice: null.
     fireEvent.click(
-      within(modal).getByRole("button", { name: "Use System speech" }),
+      within(modal).getByRole("radio", { name: "System speech" }),
     );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
@@ -1184,9 +1160,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     renderPage(fixture);
 
-    const section = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
+    const section = await screen.findByRole("region", { name: "Speaking" });
     const previewButton = within(section).getByRole("button", {
       name: "Preview",
     });
@@ -1208,70 +1182,5 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       expect.objectContaining({ action: "load" }),
     );
     vi.unstubAllGlobals();
-  });
-
-  it("skips silent local TTS pre-warm when TTS is disabled or a Live call is active", async () => {
-    writeTtsEnabled(tenantId, false);
-    try {
-      const disabledFixture = setupTtsFixture({
-        view: {
-          models: [kokoroModel({ state: "idle" })],
-        },
-      });
-      renderPage(disabledFixture);
-      const section = await screen.findByRole("region", {
-        name: "Text-to-speech",
-      });
-      await waitFor(() =>
-        expect(
-          within(section).getByRole("combobox", { name: "Model" }),
-        ).toHaveTextContent(/^Kokoro$/u),
-      );
-      expect(disabledFixture.actions).not.toContainEqual(
-        expect.objectContaining({ action: "load" }),
-      );
-      cleanup();
-    } finally {
-      writeTtsEnabled(tenantId, true);
-    }
-
-    const liveFixture = setupTtsFixture({
-      view: {
-        models: [kokoroModel({ state: "idle" })],
-      },
-    });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <TeamHubRuntimeProvider runtime={liveFixture.runtime}>
-          <MemoryRouter>
-            <VoiceTtsSection
-              computerId={computerId}
-              computerName="Studio Mac"
-              computerOffline={false}
-              liveActive
-              localSpeech
-              onUpdateSettings={() => {}}
-              savingSettings={false}
-              settings={liveFixture.settings}
-              tenantId={tenantId}
-            />
-          </MemoryRouter>
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>,
-    );
-    const liveSection = await screen.findByRole("region", {
-      name: "Text-to-speech",
-    });
-    await waitFor(() =>
-      expect(
-        within(liveSection).getByRole("combobox", { name: "Model" }),
-      ).toHaveTextContent(/^Kokoro$/u),
-    );
-    expect(liveFixture.actions).not.toContainEqual(
-      expect.objectContaining({ action: "load" }),
-    );
   });
 });

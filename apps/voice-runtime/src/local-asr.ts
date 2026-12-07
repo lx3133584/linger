@@ -490,7 +490,9 @@ class LocalASRStream implements ASRStream {
     // A manual commit ends the turn with finalization_ack, not utterance_end.
     this.turnOpen = false;
     const targetSample = this.processedSamples;
+    const generation = this.discardGeneration;
     void this.enqueueSerial(async () => {
+      if (this.closed || this.discardGeneration !== generation) return;
       this.committedThroughSample = Math.max(
         this.committedThroughSample,
         targetSample,
@@ -851,7 +853,6 @@ class LocalASRStream implements ASRStream {
       } finally {
         const elapsedMs = Date.now() - startedAtMs;
         if (
-          this.options.partialIntervalMs === undefined &&
           this.inSpeech &&
           this.segmentId === activeSegmentId &&
           this.processedSamples > snapshotEndSample &&

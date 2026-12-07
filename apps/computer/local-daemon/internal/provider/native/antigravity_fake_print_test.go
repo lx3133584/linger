@@ -422,8 +422,11 @@ func agyFakePrint(mode string, args []string) int {
 			})
 			answer = "run=" + runResp.Decision + " finish=" + finishResp.Decision
 		}
-		if mode == "model-invoke-stream" {
+		if mode == "model-invoke-stream" || mode == "model-invoke-stream-json" {
 			chunks := []string{"Hello ", "from ", "Antigravity!"}
+			if mode == "model-invoke-stream-json" {
+				chunks = []string{`{"ok":true,`, `"speech":"hello `, `world","turn":`, strconv.Itoa(turn), `}`}
+			}
 			answer = strings.Join(chunks, "")
 			for i, chunk := range chunks {
 				step := map[string]any{

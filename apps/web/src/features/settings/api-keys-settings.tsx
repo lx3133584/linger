@@ -61,7 +61,7 @@ export function ApiKeysSettings() {
                 tenantId ? (
                   <Link
                     className={buttonClassName({ tone: "ghost" })}
-                    to={`/t/${tenantId}/settings/voice?tab=cloud`}
+                    to={`/t/${tenantId}/settings/voice`}
                   >
                     {t(voiceSettingsMessages.voiceSettingsLink)}
                   </Link>

@@ -57,6 +57,13 @@ const CROSSFADE_TAIL_SAMPLES = 120; // 5 ms at 24 kHz
 const CAP_FADEOUT_SAMPLES = 240; // 10 ms at 24 kHz
 const MAX_HISTORY_MESSAGES = 40;
 const MAX_PENDING_NOTES = 32;
+/**
+ * Closes every turn that answers tool results. Without it a small local model
+ * narrates each step ("let me look further") and ends the round on "I have
+ * seen enough" without ever telling the result the user is waiting for.
+ */
+const AFTER_TOOL_RULE =
+  "The user is waiting for the outcome. If another tool can advance the remaining work, return only its tool_calls now, with no spoken words. This includes switching sources and completing the next requested action. Do not repeat a successful action to recover from a later failure. Otherwise tell the user, in their language, the final result itself: the facts these results hold (for news, the two or three items that matter), never only that you found, read or looked at them. If you need the user to choose or confirm, ask that one question. For partial completion, include what is already done.";
 const TTS_LOOKAHEAD_WHOLE_CHUNK = 1;
 const SILENCE_INSPECT_SLICE_SAMPLES = 1_920; // 80 ms at 24 kHz (1 MOSS frame)
 const MOSS_POST_SPEECH_SILENCE_ABORT_SECONDS = 2.5;
@@ -328,6 +335,7 @@ export class CascadedLiveSession implements LiveSession {
   #turnSeq = 0;
   #llmSessionEpoch = 0;
   #llmSessionSeeded = false;
+  #llmSessionHistoryDelivered = false;
   #llmSessionInstanceId: string | undefined;
   #activeItemId: string | undefined;
   #uncommittedSpeechPending = false;
@@ -467,10 +475,12 @@ export class CascadedLiveSession implements LiveSession {
     const abort = new AbortController();
     const readinessCue =
       this.#setup.tools.length > 0
-        ? "The live voice call just opened. Do not greet or speak yet; wait for the user to speak first. Return empty speech and empty tool_calls."
-        : "The live voice call just opened. Wait for the user to speak first; reply with OK.";
-    const formatted = this.#formatConversationInput();
-    const input = `${formatted.input}\n\n## Session Readiness\n${readinessCue}`;
+        ? 'Silent internal readiness probe (never played to the user). Acknowledge with {"speech":"ready","tool_calls":[]} only. On every following USER turn, answer the user directly in spoken language inside speech.'
+        : "Silent internal readiness probe (never played to the user). Reply with OK.";
+    // Warm only the stable instructions and tool prefix; defer pre-call Room
+    // history to the first real turn so an unanswered historical user message
+    // in the Room can never trigger tool calls during warm-up and force a reset.
+    const input = `## Session Readiness\n${readinessCue}`;
 
     const warmup = {
       epoch: warmupEpoch,
@@ -523,6 +533,7 @@ export class CascadedLiveSession implements LiveSession {
             // Stateless Runtimes still benefit from prefix and KV cache warm-up
             // while continuing to send full history.
             this.#llmSessionSeeded = statefulSession;
+            this.#llmSessionHistoryDelivered = false;
             this.#llmSessionInstanceId = statefulSession
               ? sessionInstanceId
               : undefined;
@@ -600,6 +611,7 @@ export class CascadedLiveSession implements LiveSession {
     this.#llmWarmup = undefined;
     this.#llmSessionEpoch += 1;
     this.#llmSessionSeeded = false;
+    this.#llmSessionHistoryDelivered = false;
     this.#llmSessionInstanceId = undefined;
   }
 
@@ -679,7 +691,7 @@ export class CascadedLiveSession implements LiveSession {
           const turnEvents = this.#turnController.onFinalizationAck();
           if (turnEvents.length > 0) {
             this.#handleTurnEvents(turnEvents);
-          } else if (this.#carriedUserText) {
+          } else if (!this.#turnController.inTurn && this.#carriedUserText) {
             this.#handleTurnEvents([
               {
                 type: "commit",
@@ -1067,6 +1079,7 @@ export class CascadedLiveSession implements LiveSession {
         buildInput: () =>
           this.#formatTurnInput({
             deltaLines: summary ? [`SYSTEM: ${summary}`] : [],
+            afterTool: true,
           }),
         eouWaitMs: 0,
         eotInferenceMs: 0,
@@ -1502,6 +1515,7 @@ export class CascadedLiveSession implements LiveSession {
                 this.#resetLlmSession();
               } else {
                 this.#llmSessionSeeded = statefulSession;
+                this.#llmSessionHistoryDelivered = statefulSession;
                 this.#llmSessionInstanceId = statefulSession
                   ? sessionInstanceId
                   : undefined;
@@ -1902,6 +1916,7 @@ export class CascadedLiveSession implements LiveSession {
         buildInput: () =>
           this.#formatTurnInput({
             deltaLines: queuedToolSummaries.map((item) => `SYSTEM: ${item}`),
+            afterTool: true,
           }),
         eouWaitMs: 0,
         eotInferenceMs: 0,
@@ -2150,12 +2165,15 @@ export class CascadedLiveSession implements LiveSession {
     readonly updateCue?: string;
     readonly speculativeUserText?: string;
     readonly disallowTools?: boolean;
+    /** The turn answers tool results the user is waiting on. */
+    readonly afterTool?: boolean;
   }): FormattedTurnInput {
-    if (!this.#llmSessionSeeded) {
+    if (!this.#llmSessionSeeded || !this.#llmSessionHistoryDelivered) {
       return this.#formatConversationInput(
         params.updateCue,
         params.speculativeUserText,
         params.disallowTools,
+        params.afterTool,
       );
     }
     // Thread is already seeded via sessionKey: send only incremental notes and
@@ -2186,12 +2204,18 @@ export class CascadedLiveSession implements LiveSession {
         "Do not call any tools on this turn. Return tool_calls: [] and speak directly.",
       );
     }
+    if (params.afterTool) {
+      if (lines.length > 0) lines.push("");
+      lines.push("## Current Response");
+      lines.push(AFTER_TOOL_RULE);
+    }
     const text = lines.join("\n").trim();
     if (!text) {
       return this.#formatConversationInput(
         params.updateCue,
         undefined,
         params.disallowTools,
+        params.afterTool,
       );
     }
     return {
@@ -2204,6 +2228,7 @@ export class CascadedLiveSession implements LiveSession {
     updateCue?: string,
     speculativeUserText?: string,
     disallowTools?: boolean,
+    afterTool?: boolean,
   ): FormattedTurnInput {
     const lines: string[] = [];
     lines.push("## Conversation");
@@ -2234,6 +2259,11 @@ export class CascadedLiveSession implements LiveSession {
       lines.push(
         "Do not call any tools on this turn. Return tool_calls: [] and speak directly.",
       );
+    }
+    if (afterTool) {
+      lines.push("");
+      lines.push("## Current Response");
+      lines.push(AFTER_TOOL_RULE);
     }
     return {
       input: lines.join("\n"),

@@ -167,6 +167,7 @@ export function VoiceKeyDialog({
   const keyForm = useProviderKeyForm({
     describeError: (error) =>
       describeVoiceProviderSaveError(error, cloudProvider, t),
+    hasSavedKey: status?.source === "stored",
     helper: t(details.purpose),
     label: t(m.apiKey, { provider: details.name }),
     labelAction: <ProviderKeyLink href={details.href} />,
@@ -266,7 +267,6 @@ export function VoiceKeyDialog({
                   onRequestLicense={(model, onConfirm) =>
                     setPendingLicense({ model, onConfirm })
                   }
-                  preferLocal={preferLocal}
                   tenantId={tenantId}
                 />
               ) : status?.source === "environment" ? (
@@ -321,7 +321,6 @@ function LocalQuickSetupPanel({
   onClose,
   onEnabled,
   onRequestLicense,
-  preferLocal = false,
   tenantId,
 }: {
   onClose: () => void;
@@ -330,7 +329,6 @@ function LocalQuickSetupPanel({
     model: TeamHubLocalSpeechModel,
     onConfirm: () => void,
   ) => void;
-  preferLocal?: boolean;
   tenantId: string;
 }) {
   const t = useT();
@@ -689,22 +687,14 @@ function LocalQuickSetupPanel({
           <Link
             className="text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
             onClick={onClose}
-            to={
-              preferLocal
-                ? `/t/${tenantId}/settings/voice?tab=local`
-                : `/t/${tenantId}/settings/voice`
-            }
+            to={`/t/${tenantId}/settings/voice`}
           >
             {t(vs.openVoiceSettings)}
           </Link>
         ) : (
           <a
             className="text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
-            href={
-              preferLocal
-                ? `/t/${tenantId}/settings/voice?tab=local`
-                : `/t/${tenantId}/settings/voice`
-            }
+            href={`/t/${tenantId}/settings/voice`}
             onClick={onClose}
           >
             {t(vs.openVoiceSettings)}

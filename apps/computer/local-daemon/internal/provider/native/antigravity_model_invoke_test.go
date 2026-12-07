@@ -127,6 +127,48 @@ func TestInvokeAntigravityModelIsolatedAndStructured(t *testing.T) {
 	}
 }
 
+func TestInvokeAntigravityModelNativeStructuredSuppressesPreFinishProse(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	userHome := seedFakeAntigravityHome(t, base)
+	workDir := filepath.Join(base, "work")
+	scratchDir := filepath.Join(base, "scratch")
+	for _, dir := range []string{workDir, scratchDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var deltas []string
+	out, _, err := InvokeAntigravityModel(
+		t.Context(),
+		Profile{
+			Program: program,
+			Env:     map[string]string{"HOME": userHome, agyFakeEnv: "model-invoke-stream-prose"},
+		},
+		AntigravityModelInvokeOptions{
+			WorkDir:      workDir,
+			ScratchDir:   scratchDir,
+			Instructions: "Return JSON.",
+			Input:        "check",
+			Effort:       "low",
+			OutputSchema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
+			OnDelta:      func(chunk string) { deltas = append(deltas, chunk) },
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != statusCompleted || out.Output != `{"ok":true}` {
+		t.Fatalf("native structured prose outcome = %+v", out)
+	}
+	if len(deltas) != 0 {
+		t.Fatalf("native structured mode must suppress non-JSON pre-finish prose deltas, got %q", deltas)
+	}
+}
+
 func TestInvokeAntigravityModelHookPolicyForStructuredAndText(t *testing.T) {
 	program, err := os.Executable()
 	if err != nil {

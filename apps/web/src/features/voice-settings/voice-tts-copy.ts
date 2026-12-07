@@ -9,10 +9,7 @@ import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
-import {
-  fallbackReasonCopy,
-  type SpeechModelDetailsMeta,
-} from "./voice-speech-copy";
+import { fallbackReasonCopy } from "./voice-speech-copy";
 
 type KnownTtsErrorCode =
   | TeamHubLocalTtsErrorCode
@@ -88,54 +85,21 @@ export function requiresTtsLicenseDisclosure(
   );
 }
 
-const knownTtsModelMeta: Readonly<Record<string, SpeechModelDetailsMeta>> = {
-  "kokoro-v1.0-int8": {
-    parameters: "82M",
-    publisher: "Hexgrad",
-    quant: "INT8",
-    sourceLabel: "huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
-    sourceUrl: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
-  },
-  "moss-tts-nano-100m": {
-    parameters: "100M",
-    publisher: "OpenMOSS",
-    quant: "ONNX",
-    sourceLabel: "huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
-    sourceUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
-  },
-};
-
-function extractTtsQuantFromName(name: string): string | undefined {
-  const match = /\(([A-Za-z0-9_.-]+)\)\s*$/u.exec(name.trim());
-  return match?.[1];
-}
-
-export function ttsModelDetailsMeta(
-  model: TeamHubLocalTtsModel,
-): SpeechModelDetailsMeta {
-  if (Object.hasOwn(knownTtsModelMeta, model.id)) {
-    return knownTtsModelMeta[model.id]!;
-  }
-  return {
-    quant: extractTtsQuantFromName(model.name),
-  };
-}
-
-export function ttsModelDescription(
-  model: TeamHubLocalTtsModel,
-  t: Translate,
-): string {
-  if (model.id === "kokoro-v1.0-int8") {
-    return t(m.modelKokoroDescription);
-  }
-  if (model.id === "moss-tts-nano-100m") {
-    return t(m.modelMossTtsDescription);
-  }
-  return t(m.modelLanguagesCount, { count: model.language_count });
-}
-
 export function formatTtsVoiceLabel(voice: TeamHubLocalTtsVoice): string {
   return voice.name;
+}
+
+export function ttsModelDisplayName(
+  model: Pick<TeamHubLocalTtsModel, "id" | "name">,
+): string {
+  switch (model.id) {
+    case "kokoro-v1.0-int8":
+      return "Kokoro v1.0";
+    case "moss-tts-nano-100m":
+      return "MOSS-TTS-Nano";
+    default:
+      return model.name;
+  }
 }
 
 /** Whether the active voice triggers the GB 45438-2025 voice cloning reminder. */
@@ -143,10 +107,6 @@ export function isCloningVoice(
   voice: TeamHubLocalTtsVoice | undefined,
 ): boolean {
   return voice?.is_clone === true;
-}
-
-export function formatSpeedBadge(speed: number): string {
-  return `${speed.toFixed(2)}x`;
 }
 
 export interface SystemVoiceDescriptor {

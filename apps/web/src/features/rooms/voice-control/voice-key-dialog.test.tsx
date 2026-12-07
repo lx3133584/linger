@@ -410,6 +410,12 @@ describe("VoiceKeyDialog", () => {
     expect(dialog.querySelector(".app-dialog-description")).toHaveTextContent(
       "A key is active. Save a new key to replace it.",
     );
+    expect(within(dialog).queryByText("••••••••••••")).toBeNull();
+    expect(within(dialog).getByLabelText("Soniox API key")).toHaveValue("");
+    expect(within(dialog).getByLabelText("Soniox API key")).toHaveAttribute(
+      "placeholder",
+      "Paste a new API key",
+    );
   });
 
   it("switches providers with the segmented control without duplicating the purpose copy", () => {
@@ -1053,7 +1059,7 @@ describe("VoiceKeyDialog", () => {
     ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getByRole("link", { name: "More voice settings" }),
-    ).toHaveAttribute("href", "/t/tenant-1/settings/voice?tab=local");
+    ).toHaveAttribute("href", "/t/tenant-1/settings/voice");
 
     const row = (await screen.findByText("SenseVoice")).closest(
       "[data-quick-speech-model]",

@@ -107,7 +107,6 @@ function setup(
     local_computer_id?: string;
     local_model_id?: string;
   },
-  compact = true,
 ) {
   const runtime = createTestTeamHubRuntime();
   const state = {
@@ -172,7 +171,6 @@ function setup(
       <TeamHubRuntimeProvider runtime={runtime}>
         <MemoryRouter>
           <VoiceLocalModelsSection
-            compact={compact}
             computerId={computerId}
             tenantId={tenantId}
           />
@@ -187,7 +185,6 @@ function setup(
         <TeamHubRuntimeProvider runtime={runtime}>
           <MemoryRouter>
             <VoiceLocalModelsSection
-              compact={compact}
               computerId={nextComputerId}
               tenantId={tenantId}
             />
@@ -200,12 +197,20 @@ function setup(
   return { queryClient, rerenderComputer, runtime, settingsUpdates, state };
 }
 
+function speechRow(modelId: string): HTMLElement {
+  const row = document.querySelector(`[data-speech-model="${modelId}"]`);
+  if (!(row instanceof HTMLElement)) throw new Error(`no row ${modelId}`);
+  return row;
+}
+
+async function findSpeechRow(modelId: string): Promise<HTMLElement> {
+  return waitFor(() => speechRow(modelId));
+}
+
 async function requestDownload(runtime: TestTeamHubRuntime) {
-  const row = (await screen.findByText("SenseVoice")).closest(
-    "[data-speech-model]",
-  ) as HTMLElement;
+  const row = await findSpeechRow("sensevoice-small");
   const downloadButton = within(row).getByRole("button", {
-    name: "Download SenseVoice",
+    name: /^Download /u,
   });
   expect(downloadButton).toBeInTheDocument();
   fireEvent.click(downloadButton);
@@ -236,16 +241,14 @@ describe("VoiceLocalModelsSection", () => {
     const first = await requestDownload(runtime);
     expect(within(first).getByText("Downloading…")).toBeInTheDocument();
 
-    const secondRow = screen
-      .getByText("SenseVoice Large")
-      .closest("[data-speech-model]") as HTMLElement;
+    const secondRow = speechRow("sensevoice-large");
     const readsBeforeSecond = runtime.server.requestsTo(
       "GET",
       localSpeechPath,
     ).length;
     fireEvent.click(
       within(secondRow).getByRole("button", {
-        name: "Download SenseVoice Large",
+        name: /^Download /u,
       }),
     );
     await waitFor(() => {
@@ -280,9 +283,7 @@ describe("VoiceLocalModelsSection", () => {
     );
     state.view.models = [senseVoice({ state: "idle" }), secondDone];
     expect(await within(first).findByText("In use")).toBeInTheDocument();
-    expect(
-      within(secondRow).getByRole("button", { name: "Use SenseVoice Large" }),
-    ).toBeEnabled();
+    expect(within(secondRow).getByRole("radio")).toBeEnabled();
   });
 
   it("keeps row 1 pending while its POST is still in flight after row 2 settles", async () => {
@@ -303,19 +304,13 @@ describe("VoiceLocalModelsSection", () => {
         : firstPost.promise;
     });
 
-    const first = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
-    const secondRow = screen
-      .getByText("SenseVoice Large")
-      .closest("[data-speech-model]") as HTMLElement;
+    const first = await findSpeechRow("sensevoice-small");
+    const secondRow = speechRow("sensevoice-large");
 
-    fireEvent.click(
-      within(first).getByRole("button", { name: "Download SenseVoice" }),
-    );
+    fireEvent.click(within(first).getByRole("button", { name: /^Download /u }));
     fireEvent.click(
       within(secondRow).getByRole("button", {
-        name: "Download SenseVoice Large",
+        name: /^Download /u,
       }),
     );
     expect(within(first).getByText("Downloading…")).toBeInTheDocument();
@@ -346,7 +341,7 @@ describe("VoiceLocalModelsSection", () => {
     firstPost.resolve(teamHubErrorResponse(500, "LOCAL_SPEECH_ACTION_FAILED"));
     expect(
       await within(first).findByRole("button", {
-        name: "Download SenseVoice",
+        name: /^Download /u,
       }),
     ).toBeInTheDocument();
     expect(within(secondRow).getByText("Downloading…")).toBeInTheDocument();
@@ -361,18 +356,12 @@ describe("VoiceLocalModelsSection", () => {
       return action === "cancel" ? cancelPost.promise : downloadPost.promise;
     });
 
-    const row = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
+    const row = await findSpeechRow("sensevoice-small");
 
-    fireEvent.click(
-      within(row).getByRole("button", { name: "Download SenseVoice" }),
-    );
+    fireEvent.click(within(row).getByRole("button", { name: /^Download /u }));
     expect(within(row).getByText("Downloading…")).toBeInTheDocument();
 
-    fireEvent.click(
-      within(row).getByRole("button", { name: "Cancel SenseVoice" }),
-    );
+    fireEvent.click(within(row).getByRole("button", { name: /^Cancel /u }));
     expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
 
     await waitFor(() =>
@@ -416,7 +405,7 @@ describe("VoiceLocalModelsSection", () => {
       expect(within(row).queryByText("Cancelling…")).not.toBeInTheDocument(),
     );
     expect(
-      within(row).getByRole("button", { name: "Download SenseVoice" }),
+      within(row).getByRole("button", { name: /^Download /u }),
     ).toBeEnabled();
   });
 
@@ -447,17 +436,13 @@ describe("VoiceLocalModelsSection", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
 
-      const first = screen
-        .getByText("SenseVoice")
-        .closest("[data-speech-model]") as HTMLElement;
-      const secondRow = screen
-        .getByText("SenseVoice Large")
-        .closest("[data-speech-model]") as HTMLElement;
+      const first = speechRow("sensevoice-small");
+      const secondRow = speechRow("sensevoice-large");
 
       // t = 0: start unconfirmed download on row 1.
       fireEvent.click(
         within(first).getByRole("button", {
-          name: "Download SenseVoice",
+          name: /^Download /u,
         }),
       );
       await act(async () => {
@@ -474,7 +459,7 @@ describe("VoiceLocalModelsSection", () => {
 
       fireEvent.click(
         within(secondRow).getByRole("button", {
-          name: "Download SenseVoice Large",
+          name: /^Download /u,
         }),
       );
       await act(async () => {
@@ -491,7 +476,7 @@ describe("VoiceLocalModelsSection", () => {
       expect(within(first).queryByText("Downloading…")).not.toBeInTheDocument();
       expect(
         within(first).getByRole("button", {
-          name: "Download SenseVoice",
+          name: /^Download /u,
         }),
       ).toBeInTheDocument();
       expect(
@@ -516,7 +501,7 @@ describe("VoiceLocalModelsSection", () => {
       ).not.toBeInTheDocument();
       expect(
         within(secondRow).getByRole("button", {
-          name: "Download SenseVoice Large",
+          name: /^Download /u,
         }),
       ).toBeInTheDocument();
 
@@ -573,17 +558,13 @@ describe("VoiceLocalModelsSection", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
 
-      const studioSmall = screen
-        .getByText("SenseVoice")
-        .closest("[data-speech-model]") as HTMLElement;
-      const studioLarge = screen
-        .getByText("SenseVoice Large")
-        .closest("[data-speech-model]") as HTMLElement;
+      const studioSmall = speechRow("sensevoice-small");
+      const studioLarge = speechRow("sensevoice-large");
 
       // t = 0: start unconfirmed download on SenseVoice Large (expires at t = 60s).
       fireEvent.click(
         within(studioLarge).getByRole("button", {
-          name: "Download SenseVoice Large",
+          name: /^Download /u,
         }),
       );
       await act(async () => {
@@ -597,7 +578,7 @@ describe("VoiceLocalModelsSection", () => {
       });
       fireEvent.click(
         within(studioSmall).getByRole("button", {
-          name: "Download SenseVoice",
+          name: /^Download /u,
         }),
       );
       await act(async () => {
@@ -611,12 +592,10 @@ describe("VoiceLocalModelsSection", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
 
-      const laptopSmall = screen
-        .getByText("SenseVoice")
-        .closest("[data-speech-model]") as HTMLElement;
+      const laptopSmall = speechRow("sensevoice-small");
       expect(
         within(laptopSmall).getByRole("button", {
-          name: "Download SenseVoice",
+          name: /^Download /u,
         }),
       ).toBeInTheDocument();
       expect(
@@ -649,7 +628,7 @@ describe("VoiceLocalModelsSection", () => {
       expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
       expect(
         within(laptopSmall).getByRole("button", {
-          name: "Download SenseVoice",
+          name: /^Download /u,
         }),
       ).toBeInTheDocument();
       expect(
@@ -664,12 +643,8 @@ describe("VoiceLocalModelsSection", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
 
-      const restoredSmall = screen
-        .getByText("SenseVoice")
-        .closest("[data-speech-model]") as HTMLElement;
-      const restoredLarge = screen
-        .getByText("SenseVoice Large")
-        .closest("[data-speech-model]") as HTMLElement;
+      const restoredSmall = speechRow("sensevoice-small");
+      const restoredLarge = speechRow("sensevoice-large");
       expect(
         within(restoredSmall).getByText("Downloading…"),
       ).toBeInTheDocument();
@@ -714,29 +689,15 @@ describe("VoiceLocalModelsSection", () => {
         : downloadPosts.get(payload.model_id)!.promise;
     });
 
-    const firstRow = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
-    const secondRow = screen
-      .getByText("SenseVoice Large")
-      .closest("[data-speech-model]") as HTMLElement;
-    const thirdRow = screen
-      .getByText("Whisper Large v3 Turbo")
-      .closest("[data-speech-model]") as HTMLElement;
+    const firstRow = await findSpeechRow("sensevoice-small");
+    const secondRow = speechRow("sensevoice-large");
+    const thirdRow = speechRow("whisper-large-v3-turbo");
 
     // Start download then overlapping cancel on all three rows.
-    for (const [row, name] of [
-      [firstRow, "SenseVoice"],
-      [secondRow, "SenseVoice Large"],
-      [thirdRow, "Whisper Large v3 Turbo"],
-    ] as const) {
-      fireEvent.click(
-        within(row).getByRole("button", { name: `Download ${name}` }),
-      );
+    for (const row of [firstRow, secondRow, thirdRow]) {
+      fireEvent.click(within(row).getByRole("button", { name: /^Download /u }));
       expect(within(row).getByText("Downloading…")).toBeInTheDocument();
-      fireEvent.click(
-        within(row).getByRole("button", { name: `Cancel ${name}` }),
-      );
+      fireEvent.click(within(row).getByRole("button", { name: /^Cancel /u }));
       expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
     }
 
@@ -834,15 +795,13 @@ describe("VoiceLocalModelsSection", () => {
       );
     });
 
-    const firstRow = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
+    const firstRow = await findSpeechRow("sensevoice-small");
     fireEvent.click(
-      within(firstRow).getByRole("button", { name: "SenseVoice" }),
+      within(firstRow).getByRole("button", { name: /details$/u }),
     );
     fireEvent.click(
       within(firstRow).getByRole("button", {
-        name: "Remove from Computer SenseVoice",
+        name: /^Remove from Computer /u,
       }),
     );
     fireEvent.click(
@@ -858,12 +817,10 @@ describe("VoiceLocalModelsSection", () => {
 
     // While remove is in flight, fire another actionMutation on row 2 AND
     // switch to another Computer (which changes the mutationKey).
-    const secondRow = screen
-      .getByText("SenseVoice Large")
-      .closest("[data-speech-model]") as HTMLElement;
+    const secondRow = speechRow("sensevoice-large");
     fireEvent.click(
       within(secondRow).getByRole("button", {
-        name: "Download SenseVoice Large",
+        name: /^Download /u,
       }),
     );
     await waitFor(() =>
@@ -874,14 +831,12 @@ describe("VoiceLocalModelsSection", () => {
 
     rerenderComputer(laptopId);
     expect(
-      await screen.findByRole("button", { name: "Download SenseVoice" }),
+      await screen.findByRole("button", { name: /^Download /u }),
     ).toBeInTheDocument();
 
     removePost.resolve(acceptedActionResponse("remove", "sensevoice-small"));
     await waitFor(() =>
-      expect(settingsUpdates).toEqual([
-        { local_model_id: "", speech_provider: "auto" },
-      ]),
+      expect(settingsUpdates).toEqual([{ local_model_id: "" }]),
     );
   });
 
@@ -912,13 +867,11 @@ describe("VoiceLocalModelsSection", () => {
 
     // Open Delete dialog on comp-studio, switch to comp-laptop, and switch back:
     // the dialog is dismissed and must not reopen on return.
-    const row = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
-    fireEvent.click(within(row).getByRole("button", { name: "SenseVoice" }));
+    const row = await findSpeechRow("sensevoice-small");
+    fireEvent.click(within(row).getByRole("button", { name: /details$/u }));
     fireEvent.click(
       within(row).getByRole("button", {
-        name: "Remove from Computer SenseVoice",
+        name: /^Remove from Computer /u,
       }),
     );
     expect(await screen.findByRole("dialog")).toHaveTextContent(
@@ -933,11 +886,9 @@ describe("VoiceLocalModelsSection", () => {
 
     // Open License dialog on comp-studio, switch to comp-laptop, and switch back:
     // the dialog is dismissed and must not reopen on return.
-    const licensedRow = screen
-      .getByText("Custom ASR")
-      .closest("[data-speech-model]") as HTMLElement;
+    const licensedRow = speechRow("custom-asr");
     fireEvent.click(
-      within(licensedRow).getByRole("button", { name: "Download Custom ASR" }),
+      within(licensedRow).getByRole("button", { name: /^Download /u }),
     );
     expect(await screen.findByRole("dialog")).toHaveTextContent(
       "Review model license",
@@ -952,19 +903,15 @@ describe("VoiceLocalModelsSection", () => {
 
   it("tracks each Computer's Refresh loading indicator independently across switches", async () => {
     const laptopId = "comp-laptop";
-    const { rerenderComputer, runtime, state } = setup(
-      senseVoice(),
-      undefined,
-      undefined,
-      undefined,
-      false,
-    );
-    state.viewsByComputer[laptopId] = speechView(
-      senseVoice(),
-      "2026-11-28T10:00:00Z",
-      laptopId,
-      "Laptop",
-    );
+    // Refresh is offered while a Computer reports local speech unavailable.
+    const { rerenderComputer, runtime, state } = setup(senseVoice(), {
+      ...speechView(senseVoice(), "2026-11-28T10:00:00Z"),
+      available: false,
+    });
+    state.viewsByComputer[laptopId] = {
+      ...speechView(senseVoice(), "2026-11-28T10:00:00Z", laptopId, "Laptop"),
+      available: false,
+    };
 
     const studioRefresh = deferred<Response>();
     const laptopRefresh = deferred<Response>();
@@ -1034,12 +981,10 @@ describe("VoiceLocalModelsSection", () => {
     const studioPost = deferred<Response>();
     runtime.server.on("POST", localSpeechActionPath, () => studioPost.promise);
 
-    const studioRow = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
+    const studioRow = await findSpeechRow("sensevoice-small");
     fireEvent.click(
       within(studioRow).getByRole("button", {
-        name: "Download SenseVoice",
+        name: /^Download /u,
       }),
     );
     expect(within(studioRow).getByText("Downloading…")).toBeInTheDocument();
@@ -1051,12 +996,10 @@ describe("VoiceLocalModelsSection", () => {
 
     // Switch Computers while the studio POST is still in flight.
     rerenderComputer(laptopId);
-    const laptopRow = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
+    const laptopRow = await findSpeechRow("sensevoice-small");
     expect(
       await within(laptopRow).findByRole("button", {
-        name: "Download SenseVoice",
+        name: /^Download /u,
       }),
     ).toBeInTheDocument();
     expect(
@@ -1096,12 +1039,10 @@ describe("VoiceLocalModelsSection", () => {
         "Not enough free disk space on this Computer to download this model.",
       ),
     ).toBeInTheDocument();
-    const restoredStudioRow = screen
-      .getByText("SenseVoice")
-      .closest("[data-speech-model]") as HTMLElement;
+    const restoredStudioRow = speechRow("sensevoice-small");
     expect(
       within(restoredStudioRow).getByRole("button", {
-        name: "Download SenseVoice",
+        name: /^Download /u,
       }),
     ).toBeInTheDocument();
   });
@@ -1112,7 +1053,7 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(row).getByText("Downloading…")).toBeInTheDocument();
     expect(
       within(row).getByRole("button", {
-        name: "Cancel SenseVoice",
+        name: /^Cancel /u,
       }),
     ).toBeEnabled();
 
@@ -1124,7 +1065,6 @@ describe("VoiceLocalModelsSection", () => {
     expect(
       await within(row).findByText("In use", undefined, { timeout: 4000 }),
     ).toBeInTheDocument();
-    expect(within(row).getByText("CPU")).toBeInTheDocument();
   });
 
   it("keeps an accepted download pending while newer snapshots still report the model absent", async () => {
@@ -1225,9 +1165,7 @@ describe("VoiceLocalModelsSection", () => {
         state: "downloading",
       }),
     );
-    const row = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
+    const row = await findSpeechRow("sensevoice-small");
     expect(
       within(row).getByText(
         "Choosing the fastest download source (up to a minute on a slow network)…",
@@ -1248,9 +1186,7 @@ describe("VoiceLocalModelsSection", () => {
         state: "downloading",
       }),
     );
-    const row = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
+    const row = await findSpeechRow("sensevoice-small");
     expect(within(row).getByText("Verifying…")).toBeInTheDocument();
     expect(within(row).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
@@ -1312,7 +1248,7 @@ describe("VoiceLocalModelsSection", () => {
       },
     });
 
-    const alert = await screen.findByText("SenseVoice failed to load");
+    const alert = await screen.findByText("The Fast model failed to load");
     const card = alert.closest("[data-speech-runtime-error]") as HTMLElement;
     // The engine's own output is folded under Technical details.
     const details = within(card)
@@ -1322,16 +1258,13 @@ describe("VoiceLocalModelsSection", () => {
     expect(details).toHaveTextContent(detail);
     expect(screen.getByText("Runtime error")).toBeInTheDocument();
 
-    const row = screen
-      .getAllByText("SenseVoice")
-      .map((node) => node.closest("[data-speech-model]"))
-      .find(Boolean) as HTMLElement;
+    const row = speechRow("sensevoice-small");
     expect(within(row).getByText("Failed to load")).toBeInTheDocument();
     expect(within(row).queryByText("In use")).not.toBeInTheDocument();
 
     expect(
       within(card).getByRole("button", {
-        name: "Use Whisper Large v3 Turbo instead",
+        name: "Use Multilingual instead",
       }),
     ).toBeEnabled();
     fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
@@ -1347,17 +1280,11 @@ describe("VoiceLocalModelsSection", () => {
 
   it("keeps a removed model deleting until the Computer reports it gone, even within the same observed second", async () => {
     const { runtime, state } = setup(senseVoice({ state: "idle" }));
-    const row = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
+    const row = await findSpeechRow("sensevoice-small");
+    fireEvent.click(within(row).getByRole("button", { name: /details$/u }));
     fireEvent.click(
       within(row).getByRole("button", {
-        name: "SenseVoice",
-      }),
-    );
-    fireEvent.click(
-      within(row).getByRole("button", {
-        name: "Remove from Computer SenseVoice",
+        name: /^Remove from Computer /u,
       }),
     );
     fireEvent.click(
@@ -1378,13 +1305,13 @@ describe("VoiceLocalModelsSection", () => {
     expect(
       await within(row).findByRole(
         "button",
-        { name: "Download SenseVoice" },
+        { name: /^Download /u },
         { timeout: 4000 },
       ),
     ).toBeInTheDocument();
   });
 
-  it("renders Qwen3-ASR 0.6B with Qwen brand icon, unified CPU details, and Apache-2.0 license without opt-in disclosure", async () => {
+  it("offers Qwen3-ASR 0.6B by its capability, languages, and size, without its name", async () => {
     const qwen3Asr: TeamHubLocalSpeechModel = {
       active: false,
       commercial_notice: null,
@@ -1404,34 +1331,19 @@ describe("VoiceLocalModelsSection", () => {
     };
     setup(qwen3Asr);
 
-    const row = (await screen.findByText("Qwen3")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
-    expect(row.querySelector('[data-brand="qwen"]')).toBeInTheDocument();
-
-    fireEvent.click(within(row).getByRole("button", { name: "Qwen3" }));
-    expect(within(row).getByText("600M")).toBeInTheDocument();
-    expect(within(row).getByText("2.0 GB")).toBeInTheDocument();
-    expect(within(row).getByText("~30 languages")).toBeInTheDocument();
-    expect(within(row).getByText("20+ Chinese dialects")).toBeInTheDocument();
-    expect(within(row).getByText("Qwen")).toBeInTheDocument();
-    expect(within(row).queryByText("sherpa-onnx")).toBeNull();
-    expect(within(row).getByText("CPU only")).toBeInTheDocument();
-    expect(within(row).getByText("INT8")).toBeInTheDocument();
-    expect(within(row).getByText("Speech-to-text")).toBeInTheDocument();
+    const row = await findSpeechRow("qwen3-asr-0.6b");
     expect(
-      within(row).getByRole("link", { name: /Apache-2\.0/u }),
-    ).toHaveAttribute(
-      "href",
-      "https://github.com/QwenLM/Qwen3-ASR/blob/main/LICENSE",
-    );
+      within(row).getByRole("radio", { name: "Multilingual" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(within(row).getByText("30 languages · 941 MB")).toBeInTheDocument();
+    expect(within(row).queryByText(/Qwen/u)).not.toBeInTheDocument();
+    expect(within(row).queryByRole("link")).not.toBeInTheDocument();
     expect(
-      within(row).getByRole("link", {
-        name: /huggingface\.co\/Qwen\/Qwen3-ASR-0\.6B/u,
-      }),
-    ).toHaveAttribute("href", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B");
+      within(row).getByRole("button", { name: "Download Multilingual" }),
+    ).toBeEnabled();
+    // Nothing is on the Computer yet, so there is no model to name or remove.
     expect(
-      within(row).queryByText(/Custom license — opt-in download/u),
+      within(row).queryByRole("button", { name: /details$/u }),
     ).not.toBeInTheDocument();
   });
 
@@ -1446,13 +1358,11 @@ describe("VoiceLocalModelsSection", () => {
       },
     );
 
-    const row = (await screen.findByText("SenseVoice")).closest(
-      "[data-speech-model]",
-    ) as HTMLElement;
-    fireEvent.click(within(row).getByRole("button", { name: "SenseVoice" }));
+    const row = await findSpeechRow("sensevoice-small");
+    fireEvent.click(within(row).getByRole("button", { name: /details$/u }));
     fireEvent.click(
       within(row).getByRole("button", {
-        name: "Remove from Computer SenseVoice",
+        name: /^Remove from Computer /u,
       }),
     );
     fireEvent.click(

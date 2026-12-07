@@ -15,89 +15,43 @@ function makePolicy(
 }
 
 describe("voiceModes", () => {
-  it("enables Standard cascaded Live when STT and TTS are on", () => {
-    const modes = voiceModes(makePolicy(), {
-      liveEnabled: true,
-      asrEnabled: true,
-      ttsEnabled: true,
-    });
-    expect(modes).toEqual({
+  it("runs cascaded Live when xAI Live has no key", () => {
+    expect(voiceModes(makePolicy(), { liveEnabled: true })).toEqual({
       dictation: true,
       live: true,
       liveEngine: "cascaded",
     });
   });
 
-  it("keeps Standard cascaded Live active when liveEnabled is false (Standard selected over xAI)", () => {
-    const modes = voiceModes(makePolicy(), {
-      liveEnabled: false,
-      asrEnabled: true,
-      ttsEnabled: true,
+  it("uses xAI Live for Cloud and cascaded Live for Local", () => {
+    const bothSupported = makePolicy({
+      live_supported: true,
+      cascaded_live_supported: true,
     });
-    expect(modes).toEqual({
+    expect(voiceModes(bothSupported, { liveEnabled: true })).toEqual({
       dictation: true,
       live: true,
-      liveEngine: "cascaded",
     });
-    // When both xAI and Standard Live are supported, choosing Standard
-    // (liveEnabled = false) selects cascaded Standard Live instead of xAI.
-    const bothSupported = voiceModes(
-      makePolicy({ live_supported: true, cascaded_live_supported: true }),
-      { liveEnabled: false, asrEnabled: true, ttsEnabled: true },
-    );
-    expect(bothSupported).toEqual({
+    expect(voiceModes(bothSupported, { liveEnabled: false })).toEqual({
       dictation: true,
       live: true,
       liveEngine: "cascaded",
     });
   });
 
-  it("falls back to dictation when ttsEnabled is off while keeping xAI Live independent", () => {
-    const cascadedOnly = voiceModes(makePolicy(), {
-      liveEnabled: false,
-      asrEnabled: true,
-      ttsEnabled: false,
-    });
-    expect(cascadedOnly).toEqual({
+  it("offers dictation alone when no Live engine is available", () => {
+    const policy = makePolicy({ cascaded_live_supported: false });
+    expect(voiceModes(policy, { liveEnabled: false })).toEqual({
       dictation: true,
-      live: false,
-    });
-
-    const withXai = voiceModes(
-      makePolicy({ live_supported: true, cascaded_live_supported: true }),
-      { liveEnabled: true, asrEnabled: true, ttsEnabled: false },
-    );
-    expect(withXai).toEqual({
-      dictation: true,
-      live: true,
-    });
-  });
-
-  it("disables Standard cascaded Live when asrEnabled is off while keeping xAI Live independent", () => {
-    const cascadedOnly = voiceModes(makePolicy(), {
-      liveEnabled: true,
-      asrEnabled: false,
-      ttsEnabled: true,
-    });
-    expect(cascadedOnly).toEqual({
-      dictation: false,
       live: false,
     });
     expect(
-      voiceModeAvailable(makePolicy(), {
-        liveEnabled: true,
-        asrEnabled: false,
-        ttsEnabled: true,
-      }),
+      voiceModeAvailable(
+        makePolicy({
+          cascaded_live_supported: false,
+          voice_media_supported: false,
+        }),
+      ),
     ).toBe(false);
-
-    const withXai = voiceModes(
-      makePolicy({ live_supported: true, cascaded_live_supported: true }),
-      { liveEnabled: true, asrEnabled: false, ttsEnabled: true },
-    );
-    expect(withXai).toEqual({
-      dictation: false,
-      live: true,
-    });
   });
 });

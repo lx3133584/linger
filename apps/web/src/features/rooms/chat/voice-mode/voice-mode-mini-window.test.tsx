@@ -1373,7 +1373,7 @@ describe("Voice Mode mini window", () => {
       });
       fireEvent.click(cta);
       expect(screen.getByTestId("location-full")).toHaveTextContent(
-        "/t/tenant-northstar/settings/voice?tab=local",
+        "/t/tenant-northstar/settings/voice",
       );
       expect(showMainWindow).toHaveBeenCalledOnce();
       expect(focusSpy).toHaveBeenCalledOnce();

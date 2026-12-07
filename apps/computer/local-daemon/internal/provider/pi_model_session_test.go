@@ -72,8 +72,7 @@ func TestModelInvokerPiResidentSession(t *testing.T) {
 			OnDelta:         func(chunk string) { deltas1 = append(deltas1, chunk) },
 		}
 		res1 := invoker.Invoke(t.Context(), req)
-		wantPrompt1 := structuredModelInvokeInput(req)
-		if res1.Outcome != ModelInvokeCompleted || !res1.StatefulSession || res1.Text != fmt.Sprintf(`{"speech":"turn 1: %s","tool_calls":[]}`, wantPrompt1) {
+		if res1.Outcome != ModelInvokeCompleted || !res1.StatefulSession || res1.Text != `{"speech":"turn 1: first question","tool_calls":[]}` {
 			t.Fatalf("turn 1 = %+v", res1)
 		}
 		if strings.Join(deltas1, "") != res1.Text || len(deltas1) < 2 {
@@ -84,8 +83,7 @@ func TestModelInvokerPiResidentSession(t *testing.T) {
 		req.Input = "second question"
 		req.OnDelta = func(chunk string) { deltas2 = append(deltas2, chunk) }
 		res2 := invoker.Invoke(t.Context(), req)
-		wantPrompt2 := structuredModelInvokeInput(req)
-		if res2.Outcome != ModelInvokeCompleted || !res2.StatefulSession || res2.Text != fmt.Sprintf(`{"speech":"turn 2: %s","tool_calls":[]}`, wantPrompt2) {
+		if res2.Outcome != ModelInvokeCompleted || !res2.StatefulSession || res2.Text != `{"speech":"turn 2: second question","tool_calls":[]}` {
 			t.Fatalf("turn 2 = %+v", res2)
 		}
 		if strings.Join(deltas2, "") != res2.Text || len(deltas2) < 2 {
@@ -110,7 +108,8 @@ func TestModelInvokerPiResidentSession(t *testing.T) {
 		if json.Unmarshal([]byte(lines[0]), &t1) != nil || json.Unmarshal([]byte(lines[1]), &t2) != nil || t1.PID != t2.PID {
 			t.Fatalf("expected identical PID across turns: %s", rawTurns)
 		}
-		if t1.SystemPrompt != "Short voice assistant." {
+		wantSystemPrompt := structuredModelInvokeInstructions("Short voice assistant.", schema)
+		if t1.SystemPrompt != wantSystemPrompt {
 			t.Fatalf("unexpected systemPrompt: %q", t1.SystemPrompt)
 		}
 	})

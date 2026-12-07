@@ -410,6 +410,70 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  it("asks for the result itself on the turn that answers tool results", async () => {
+    const seenInputs: string[] = [];
+    const session = await CascadedLiveSession.open({
+      voiceSessionId: "vs_after_tool",
+      asr: createFakeAsr().provider,
+      vad: createScriptedVad([]),
+      eotDetector: { predict: async () => 0.9 },
+      setup: {
+        instructions: "Browse with the user.",
+        tools: [
+          {
+            name: "computer_browser",
+            description: "Use the browser",
+            parameters: { type: "object" },
+          },
+        ],
+        history: [{ role: "user", text: "Search the latest AI news." }],
+        tenantId: "tenant_1",
+      },
+      llmStream: async function* (
+        input,
+      ): AsyncIterable<CascadedLlmStreamEvent> {
+        seenInputs.push(input.input);
+        if (seenInputs.length === 1) {
+          yield {
+            type: "tool_calls",
+            calls: [
+              {
+                callId: "call_search",
+                name: "computer_browser",
+                arguments: '{"action":"search"}',
+              },
+            ],
+          };
+          yield { type: "done" };
+          return;
+        }
+        yield { type: "delta", text: "Two new models shipped today." };
+        yield { type: "done" };
+      },
+      tts: {
+        synthesize: async () => ({
+          pcm: syntheticSpeechPcm(0.1),
+          sampleRate: 24_000,
+        }),
+      },
+    });
+
+    const iter = session.events()[Symbol.asyncIterator]();
+    session.respond();
+    await collectUntil(iter, (ev) => ev.type === "response_finished");
+    expect(seenInputs[0]).not.toContain("## Current Response");
+
+    session.sendToolResults([
+      { callId: "call_search", output: '{"headlines":["Two new models"]}' },
+    ]);
+    await collectUntil(iter, (ev) => ev.type === "response_finished");
+    expect(seenInputs[1]).toContain("[tool_result call_id=call_search]");
+    expect(seenInputs[1]).toContain("## Current Response");
+    expect(seenInputs[1]).toContain("the final result itself");
+
+    await session.close();
+  });
+
   it("discards buffered ASR state on commit and ignores late finals after the reply finishes", async () => {
     const asr = createFakeAsr();
     // 10 speech windows (320 ms) followed by 8 silence windows (256 ms).
@@ -1459,6 +1523,8 @@ describe("CascadedLiveSession", () => {
     const vad = createScriptedVad([
       ...Array<boolean>(8).fill(true),
       ...Array<boolean>(12).fill(false),
+      ...Array<boolean>(8).fill(true),
+      ...Array<boolean>(12).fill(false),
     ]);
     const llmCalls: CascadedLlmTurnInput[] = [];
     let releaseWarmup!: () => void;
@@ -1500,11 +1566,25 @@ describe("CascadedLiveSession", () => {
             await new Promise<void>((resolve) => {
               releaseWarmup = resolve;
             });
-            yield { type: "done", effort: "none", statefulSession: true };
+            yield {
+              type: "done",
+              effort: "none",
+              statefulSession: true,
+              sessionInstanceId: "inst_warmup",
+            };
             return;
           }
-          yield { type: "delta", text: "Here and ready." };
-          yield { type: "done", effort: "none", statefulSession: true };
+          yield {
+            type: "delta",
+            text:
+              llmCalls.length === 2 ? "Here and ready." : "Got your follow-up.",
+          };
+          yield {
+            type: "done",
+            effort: "none",
+            statefulSession: true,
+            sessionInstanceId: "inst_warmup",
+          };
         } finally {
           activeCalls -= 1;
         }
@@ -1517,12 +1597,15 @@ describe("CascadedLiveSession", () => {
       },
     });
 
-    // Warm-up started immediately on open with the exact same tools and sessionKey.
+    // Warm-up started immediately on open with the exact same tools and
+    // sessionKey, warming only the stable prefix without pre-call Room history.
     expect(llmCalls).toHaveLength(1);
     expect(llmCalls[0]?.turnKey).toBe("vs_llm_warmup:warmup");
     expect(llmCalls[0]?.sessionKey).toBe("voice-live:vs_llm_warmup:0");
     expect(llmCalls[0]?.tools).toHaveLength(1);
-    expect(llmCalls[0]?.input).toContain("Earlier room history context.");
+    expect(llmCalls[0]?.input).not.toContain("Earlier room history context.");
+    expect(llmCalls[0]?.input).toContain('{"speech":"ready","tool_calls":[]}');
+    expect(llmCalls[0]?.input).not.toContain('{"speech":"","tool_calls":[]}');
 
     const iter = session.events()[Symbol.asyncIterator]();
     const frame32ms = new Int16Array(768);
@@ -1552,11 +1635,166 @@ describe("CascadedLiveSession", () => {
 
     expect(maxConcurrentCalls).toBe(1);
     expect(llmCalls).toHaveLength(2);
-    // Turn 1 reuses epoch 0 and sends only the incremental user turn (history already seeded).
+    // Turn 1 reuses epoch 0 (with expectedSessionInstanceId from warm-up) and
+    // delivers the deferred Room history once alongside the first user turn.
     expect(llmCalls[1]?.sessionKey).toBe("voice-live:vs_llm_warmup:0");
+    expect(llmCalls[1]?.expectedSessionInstanceId).toBe("inst_warmup");
+    expect(llmCalls[1]?.input).toContain("Earlier room history context.");
     expect(llmCalls[1]?.input).toContain("USER: Hello there.");
-    expect(llmCalls[1]?.input).not.toContain("Earlier room history context.");
     expect(events.some((ev) => ev.type === "provider_error")).toBe(false);
+
+    // Turn 2 reuses the same epoch 0 thread and switches to incremental delta input.
+    for (let i = 0; i < 8; i += 1) {
+      await session.appendAudio(frame32ms);
+    }
+    await asr.push({
+      kind: "final",
+      text: "And a second question.",
+      startOffsetMs: 400,
+      endOffsetMs: 656,
+    });
+    for (let i = 0; i < 12; i += 1) {
+      await session.appendAudio(frame32ms);
+    }
+    const turn2Events = await collectUntil(
+      iter,
+      (ev) => ev.type === "response_finished",
+    );
+
+    expect(llmCalls).toHaveLength(3);
+    expect(llmCalls[2]?.sessionKey).toBe("voice-live:vs_llm_warmup:0");
+    expect(llmCalls[2]?.expectedSessionInstanceId).toBe("inst_warmup");
+    expect(llmCalls[2]?.input).toContain("USER: And a second question.");
+    expect(llmCalls[2]?.input).not.toContain("Earlier room history context.");
+    expect(llmCalls[2]?.input).not.toContain("USER: Hello there.");
+    expect(turn2Events.some((ev) => ev.type === "provider_error")).toBe(false);
+
+    await session.close();
+  });
+
+  it("preserves deferred Room history across session_stale reseed on Turn 1 after warm-up", async () => {
+    const asr = createFakeAsr();
+    const vad = createScriptedVad([
+      ...Array<boolean>(6).fill(true),
+      ...Array<boolean>(12).fill(false),
+      ...Array<boolean>(6).fill(true),
+      ...Array<boolean>(12).fill(false),
+    ]);
+    const llmCalls: CascadedLlmTurnInput[] = [];
+    const warmupDone = createDeferred();
+
+    const session = await CascadedLiveSession.open({
+      voiceSessionId: "vs_warmup_stale_turn1",
+      asr: asr.provider,
+      vad,
+      eotDetector: { predict: async () => 0.9 },
+      warmUpLlm: true,
+      turnControllerOptions: {
+        requireFinalForCommit: true,
+        disableSpeculation: true,
+        preemptSilenceMs: 200,
+        fastCommitSilenceMs: 320,
+        shortUtteranceSilenceMs: 320,
+      },
+      setup: {
+        instructions: "Speak concisely.",
+        tools: [],
+        history: [{ role: "user", text: "Unanswered earlier room request." }],
+        tenantId: "tenant_1",
+        liveEngine: "cascaded",
+      },
+      llmStream: async function* (input) {
+        llmCalls.push(input);
+        if (input.turnKey.endsWith(":warmup")) {
+          yield {
+            type: "done",
+            effort: "none",
+            statefulSession: true,
+            sessionInstanceId: "inst_old",
+          };
+          warmupDone.resolve();
+          return;
+        }
+        if (input.expectedSessionInstanceId === "inst_old") {
+          yield {
+            type: "error",
+            code: "session_stale",
+            message: "Resident session expired before Turn 1",
+          };
+          return;
+        }
+        yield {
+          type: "delta",
+          text: input.turnKey.endsWith(":reseed")
+            ? "Reseeded answer."
+            : "Incremental follow-up.",
+        };
+        yield {
+          type: "done",
+          effort: "none",
+          statefulSession: true,
+          sessionInstanceId: "inst_fresh",
+        };
+      },
+      tts: {
+        synthesize: async () => ({
+          pcm: syntheticSpeechPcm(0.15),
+          sampleRate: 24_000,
+        }),
+      },
+    });
+
+    await warmupDone.promise;
+    await flushMicrotasks();
+
+    const iter = session.events()[Symbol.asyncIterator]();
+    const frame32ms = new Int16Array(768);
+    // Turn 1 hits session_stale on epoch 0 and transparently reseeds on epoch 1.
+    for (let i = 0; i < 6; i += 1) {
+      await session.appendAudio(frame32ms);
+    }
+    await asr.push({
+      kind: "final",
+      text: "Hello after stale.",
+      startOffsetMs: 0,
+      endOffsetMs: 192,
+    });
+    for (let i = 0; i < 12; i += 1) {
+      await session.appendAudio(frame32ms);
+    }
+    await collectUntil(iter, (ev) => ev.type === "response_finished");
+
+    // Turn 2 continues incrementally on epoch 1.
+    for (let i = 0; i < 6; i += 1) {
+      await session.appendAudio(frame32ms);
+    }
+    await asr.push({
+      kind: "final",
+      text: "Next question.",
+      startOffsetMs: 400,
+      endOffsetMs: 592,
+    });
+    for (let i = 0; i < 12; i += 1) {
+      await session.appendAudio(frame32ms);
+    }
+    await collectUntil(iter, (ev) => ev.type === "response_finished");
+
+    expect(llmCalls).toHaveLength(4);
+    expect(llmCalls[0]?.input).not.toContain(
+      "Unanswered earlier room request.",
+    );
+    expect(llmCalls[1]?.sessionKey).toBe("voice-live:vs_warmup_stale_turn1:0");
+    expect(llmCalls[1]?.input).toContain("Unanswered earlier room request.");
+    expect(llmCalls[2]?.sessionKey).toBe("voice-live:vs_warmup_stale_turn1:1");
+    expect(llmCalls[2]?.expectedSessionInstanceId).toBeUndefined();
+    expect(llmCalls[2]?.input).toContain("Unanswered earlier room request.");
+    expect(llmCalls[2]?.input).toContain("USER: Hello after stale.");
+    expect(llmCalls[3]?.sessionKey).toBe("voice-live:vs_warmup_stale_turn1:1");
+    expect(llmCalls[3]?.expectedSessionInstanceId).toBe("inst_fresh");
+    expect(llmCalls[3]?.input).toContain("USER: Next question.");
+    expect(llmCalls[3]?.input).not.toContain(
+      "Unanswered earlier room request.",
+    );
 
     await session.close();
   });
@@ -1905,6 +2143,7 @@ describe("CascadedLiveSession", () => {
       "ASSISTANT: Let me check the draft right now.",
     );
     expect(seenInputs[1]).toContain("[tool_result call_id=call_parallel_1]");
+    expect(seenInputs[1]).toContain("## Current Response");
 
     await session.close();
   });
@@ -2107,10 +2346,12 @@ describe("CascadedLiveSession", () => {
     const specCall = llmCalls.find((call) => call.turnKey.includes(":spec:"));
     const finalCall = llmCalls.at(-1);
     // Warm stateful threads skip detached/polluting speculation altogether so
-    // mid-sentence pauses never discard epoch 0 or pay a cold prefill.
+    // mid-sentence pauses never discard epoch 0 or pay a cold prefill. Because
+    // warm-up omits Room history, Turn 1 delivers it once on epoch 0.
     expect(specCall).toBeUndefined();
+    expect(llmCalls[0]?.input).not.toContain("Seeded history.");
     expect(finalCall?.sessionKey).toBe("voice-live:vs_spec_cache:0");
-    expect(finalCall?.input).not.toContain("Seeded history.");
+    expect(finalCall?.input).toContain("Seeded history.");
     expect(finalCall?.input).toContain(
       "USER: Check my calendar for tomorrow afternoon.",
     );

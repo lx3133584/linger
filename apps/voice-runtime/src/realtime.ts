@@ -152,6 +152,10 @@ export function cascadedInstructions(
     );
   }
 
+  flowLines.push(
+    "- When a tool result leads to another tool, call it without a word: never narrate intermediate steps such as reading more results. Once the request is fulfilled, say the result itself in a few lines.",
+  );
+
   if (has("page_action")) {
     const chain = pageChainRule(tools).trim();
     flowLines.push(

@@ -51,11 +51,15 @@ func (m ModelInvoker) piSessionInvoke(
 	configDigest, _ := localworkspace.PiConfigDigest(environment)
 	requestedModel := strings.TrimSpace(request.Model)
 	var schema json.RawMessage
+	instructions := request.Instructions
 	prompt := request.Input
 	if request.Mode == ModelInvokeStructured {
 		schema = request.OutputSchema
 		if !request.PiNativeJSONSchema {
-			prompt = structuredModelInvokeInput(request)
+			// Place the schema contract once in the KV-cached system
+			// instructions rather than repeating raw JSON Schema at the end of
+			// every user turn, where smaller models often echo the schema back.
+			instructions = structuredModelInvokeInstructions(request.Instructions, request.OutputSchema)
 		}
 	}
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
@@ -73,7 +77,7 @@ func (m ModelInvoker) piSessionInvoke(
 	}, native.PiModelCall{
 		Session:                   request.SessionKey,
 		ExpectedSessionInstanceID: request.ExpectedSessionInstanceID,
-		Instructions:              request.Instructions,
+		Instructions:              instructions,
 		Input:                     prompt,
 		OutputSchema:              schema,
 		PiNativeJSONSchema:        request.PiNativeJSONSchema,

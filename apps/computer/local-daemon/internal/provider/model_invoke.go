@@ -1432,9 +1432,22 @@ func classifyModelInvokeFailureWithDiagnostics(
 	return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: reason}
 }
 
+const structuredSchemaInstructionLead = "Return ONLY a single valid JSON data object matching the JSON Schema below. Populate actual field values; never return the schema definition itself (no \"type\", \"properties\", \"required\", or \"additionalProperties\" schema wrapper) and do not wrap in markdown fences:\n"
+
+func structuredModelInvokeInstructions(instructions string, schema json.RawMessage) string {
+	trimmedSchema := strings.TrimSpace(string(schema))
+	if trimmedSchema == "" {
+		return instructions
+	}
+	if strings.TrimSpace(instructions) == "" {
+		return structuredSchemaInstructionLead + trimmedSchema
+	}
+	return instructions + "\n\n## Required JSON Output Schema\n" + structuredSchemaInstructionLead + trimmedSchema
+}
+
 func structuredModelInvokeInput(request ModelInvokeRequest) string {
 	if request.Mode == ModelInvokeStructured {
-		return request.Input + "\n\nReturn only a JSON object matching this schema:\n" + string(request.OutputSchema)
+		return request.Input + "\n\n" + structuredSchemaInstructionLead + string(request.OutputSchema)
 	}
 	return request.Input
 }

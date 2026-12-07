@@ -47,6 +47,7 @@ export function ProviderKeyLink({ href }: { href: string }) {
  */
 export function useProviderKeyForm({
   describeError = (error) => error.message,
+  hasSavedKey = false,
   helper,
   label,
   labelAction,
@@ -59,6 +60,8 @@ export function useProviderKeyForm({
 }: {
   /** The message shown under the field when `save` fails. */
   describeError?: (error: Error) => string;
+  /** Whether a saved key is active and will be replaced on save. */
+  hasSavedKey?: boolean;
   helper?: ReactNode;
   label: string;
   labelAction?: ReactNode;
@@ -112,7 +115,10 @@ export function useProviderKeyForm({
           setDraft({ for: resetKey, value: event.target.value });
           if (mutation.error) mutation.reset();
         }}
-        placeholder={placeholder ?? t(m.apiKeyPlaceholder)}
+        placeholder={
+          placeholder ??
+          t(hasSavedKey ? m.replaceApiKeyPlaceholder : m.apiKeyPlaceholder)
+        }
         spellCheck={false}
         suffix={
           <button
@@ -135,7 +141,12 @@ export function useProviderKeyForm({
       {onCancel ? (
         <Button
           disabled={mutation.isPending}
-          onClick={onCancel}
+          onClick={() => {
+            setDraft({ for: resetKey, value: "" });
+            setVisible(false);
+            mutation.reset();
+            onCancel();
+          }}
           tone="secondary"
         >
           {t(commonMessages.cancel)}

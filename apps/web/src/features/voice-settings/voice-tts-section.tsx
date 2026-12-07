@@ -1,29 +1,11 @@
-import {
-  PlayIcon,
-  RefreshIcon,
-  Shield01Icon,
-  StopIcon,
-} from "@hugeicons/core-free-icons";
+import { PlayIcon, Shield01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import { Link } from "react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
-import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Select, SelectItem } from "@/components/ui/select";
-import {
-  readTtsEnabled,
-  subscribeTtsEnabled,
-  writeTtsEnabled,
-} from "@/features/rooms/voice-control/voice-control-storage";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -33,27 +15,15 @@ import type {
   TeamHubUpdateVoiceSettingsRequest,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
-import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
+import { SettingsCard, SettingsSection } from "./voice-settings-layout";
 import {
   DEFAULT_VOICE_SETTINGS,
   localTtsQueryKey,
-  refreshVoiceMediaPolicy,
-  updateVoiceSettings,
-  voiceSettingsQueryKey,
-  voiceSettingsQueryOptions,
 } from "./voice-settings-queries";
-import { speechModelDisplayName } from "./voice-speech-copy";
 import {
-  VoiceModelOption,
-  voiceModelPopupClassName,
-  voiceModelSelectClassName,
-} from "./voice-model-option";
-import {
-  formatSpeedBadge,
   formatTtsVoiceLabel,
   groupSystemVoices,
   isCloningVoice,
@@ -73,7 +43,6 @@ import {
 import { staticTtsPreviewUrl } from "./voice-tts-preview-samples";
 import {
   actOnLocalComputerTts,
-  configureLocalComputerTts,
   isValidLocalTtsVoiceId,
   localTtsActionMutationKey,
   localTtsQueryOptions,
@@ -82,9 +51,7 @@ import {
 
 const ACTIVE_DOWNLOAD_POLL_MS = 1_500;
 const UNREPORTED_ACTION_LIMIT_MS = 60_000;
-const SLIDER_DEBOUNCE_MS = 150;
 const MODEL_DEFAULT_VOICE = "__model_default__";
-const SYSTEM_TTS_ENGINE_VALUE = "__system__";
 const SYSTEM_DEFAULT_VOICE = "__system_default__";
 const SYSTEM_OTHER_DIVIDER = "__system_other_divider__";
 
@@ -137,28 +104,12 @@ export interface VoiceTtsSectionProps {
   computerId?: string;
   computerName?: string;
   computerOffline: boolean;
-  /** Render as a subheading block inside the unified Models section. */
-  embedded?: boolean;
-  /** Whether Live voice currently handles Voice Mode (updates the scope pill). */
-  liveActive?: boolean;
-  localSpeech: boolean;
   onUpdateSettings: (
     patch: TeamHubUpdateVoiceSettingsRequest,
     options?: { forwardTtsConfigure?: boolean },
   ) => void;
   savingSettings: boolean;
   settings: TeamHubVoiceSettings;
-  tenantId: string;
-}
-
-export interface VoiceLocalTtsModelsSectionProps {
-  computerId?: string;
-  computerName?: string;
-  computerOffline?: boolean;
-  /** Optional custom heading label; defaults to Text-to-speech. */
-  heading?: string;
-  /** Heading element level; defaults to h2. */
-  headingLevel?: "h2" | "h3";
   tenantId: string;
 }
 
@@ -182,7 +133,6 @@ function readRawSystemVoices(): SystemVoiceDescriptor[] {
 function useLocalTtsLibrary({
   computerId,
   computerOffline,
-  localSpeech,
   onBeforeSelect,
   onUpdateSettings,
   settings,
@@ -190,7 +140,6 @@ function useLocalTtsLibrary({
 }: {
   computerId?: string;
   computerOffline: boolean;
-  localSpeech: boolean;
   onBeforeSelect?: () => void;
   onUpdateSettings: (
     patch: TeamHubUpdateVoiceSettingsRequest,
@@ -218,7 +167,7 @@ function useLocalTtsLibrary({
 
   const ttsQuery = useQuery({
     ...localTtsQueryOptions(client, tenantId, computerId ?? ""),
-    enabled: localSpeech && Boolean(computerId),
+    enabled: Boolean(computerId),
     refetchInterval: (query) => {
       if (unreportedTtsAction(acceptedAction, query.state.data)) {
         return ACTIVE_DOWNLOAD_POLL_MS;
@@ -268,7 +217,7 @@ function useLocalTtsLibrary({
   );
 
   const canRefresh = Boolean(
-    localSpeech && computerId && !computerOffline && view?.viewer_is_owner,
+    computerId && !computerOffline && view?.viewer_is_owner,
   );
   const canAct = Boolean(canRefresh && view?.available);
 
@@ -423,168 +372,13 @@ function useLocalTtsLibrary({
 }
 
 /**
- * Shared local TTS model list mounted in Settings → Models (both under the
- * Voice tab and under Local model → Available). Reads and mutates the same
- * TanStack Query cache as Settings → Voice so download progress and active
- * model selection stay synced across pages.
- */
-export function VoiceLocalTtsModelsSection({
-  computerId,
-  computerName,
-  computerOffline = false,
-  heading,
-  headingLevel = "h2",
-  tenantId,
-}: VoiceLocalTtsModelsSectionProps) {
-  const t = useT();
-  const { client } = useTeamHubRuntime();
-  const queryClient = useQueryClient();
-
-  const settingsQuery = useQuery(voiceSettingsQueryOptions(client, tenantId));
-  const settings: TeamHubVoiceSettings =
-    settingsQuery.data ?? DEFAULT_VOICE_SETTINGS;
-  const engine: "local" | "system" =
-    settings.tts_engine === "system" ? "system" : "local";
-
-  const [saveError, setSaveError] = useState<string | null>(null);
-
-  const settingsMutation = useMutation({
-    mutationFn: async ({
-      forwardTtsConfigure,
-      patch,
-    }: {
-      forwardTtsConfigure?: boolean;
-      patch: TeamHubUpdateVoiceSettingsRequest;
-    }) => {
-      const nextPatch: TeamHubUpdateVoiceSettingsRequest =
-        computerId && patch.tts_engine === "local"
-          ? { ...patch, local_computer_id: computerId }
-          : patch;
-      const updated = await updateVoiceSettings(client, tenantId, nextPatch);
-      if (forwardTtsConfigure && computerId && !computerOffline) {
-        await configureLocalComputerTts(client, tenantId, computerId, updated);
-      }
-      return updated;
-    },
-    onError: () => setSaveError(t(m.errorSettingsSave)),
-    onMutate: () => setSaveError(null),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
-      if (computerId) {
-        void queryClient.invalidateQueries({
-          queryKey: localTtsQueryKey(tenantId, computerId),
-        });
-      }
-      void refreshVoiceMediaPolicy(client, tenantId);
-    },
-  });
-
-  const library = useLocalTtsLibrary({
-    computerId,
-    computerOffline,
-    localSpeech: true,
-    onUpdateSettings: (patch, options) =>
-      settingsMutation.mutate({
-        forwardTtsConfigure: options?.forwardTtsConfigure,
-        patch,
-      }),
-    settings,
-    tenantId,
-  });
-
-  const headingText = heading ?? t(m.ttsSectionHeading);
-  const combinedError = library.actionError ?? saveError;
-
-  return (
-    <div className="space-y-3" data-voice-local-tts-section>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {headingLevel === "h3" ? (
-          <h3 className="px-1 text-xs font-medium text-muted-foreground">
-            {headingText}
-          </h3>
-        ) : (
-          <h2 className="text-sm font-medium text-foreground">{headingText}</h2>
-        )}
-        {library.canRefresh ? (
-          <Button
-            aria-label={t(m.ttsRefreshAction)}
-            loading={library.refreshMutation.isPending}
-            onClick={() => library.refreshMutation.mutate()}
-            size="compact"
-            title={t(m.ttsRefreshAction)}
-            tone="ghost"
-          >
-            {library.refreshMutation.isPending ? null : (
-              <Icon icon={RefreshIcon} size={14} />
-            )}
-          </Button>
-        ) : null}
-      </div>
-
-      {combinedError ? (
-        <FormFeedback tone="danger">{combinedError}</FormFeedback>
-      ) : null}
-
-      <VoiceTtsModelRow
-        canAct={library.canAct}
-        canRefresh={library.canRefresh}
-        computerId={computerId}
-        computerName={computerName}
-        computerOffline={computerOffline}
-        engine={engine}
-        isError={library.ttsQuery.isError}
-        isLoading={library.ttsQuery.isLoading}
-        localSpeech
-        models={library.models}
-        onCancel={library.handleCancel}
-        onDownload={library.handleDownload}
-        onRefresh={() => library.refreshMutation.mutate()}
-        onRemoveRequest={library.setDeleteTarget}
-        onRetryQuery={() => void library.ttsQuery.refetch()}
-        onSelectModel={library.handleSelectModel}
-        onSwitchToSystem={() =>
-          settingsMutation.mutate({
-            patch: { tts_engine: "system", tts_voice: null },
-          })
-        }
-        pendingAction={library.pendingAction}
-        refreshing={library.refreshMutation.isPending}
-        savingSettings={settingsMutation.isPending}
-        selectedModel={library.selectedModel}
-        showSystemSpeech={false}
-        tenantId={tenantId}
-        view={library.view}
-      />
-
-      <TtsModelDialogs
-        deleteTarget={library.deleteTarget}
-        licenseTarget={library.licenseTarget}
-        onCloseDelete={() => library.setDeleteTarget(null)}
-        onCloseLicense={() => library.setLicenseTarget(null)}
-        onConfirmDelete={library.handleConfirmDelete}
-        onConfirmLicense={() => {
-          if (!library.licenseTarget) return;
-          const target = library.licenseTarget;
-          library.setLicenseTarget(null);
-          library.startDownload(target);
-        }}
-      />
-    </div>
-  );
-}
-
-/**
- * Streamlined Text-to-speech subsection inside Settings → Voice:
- * Card 1 lists local TTS models + System speech (mirroring Speech-to-text),
- * and Card 2 holds Voice (with inline Preview) and Speed.
+ * The Speaking block of Settings → Voice in Local: the local TTS models and
+ * System speech as one list, then the voice with an inline preview.
  */
 export function VoiceTtsSection({
   computerId,
   computerName,
   computerOffline,
-  embedded = false,
-  liveActive = false,
-  localSpeech,
   onUpdateSettings,
   savingSettings,
   settings,
@@ -592,11 +386,6 @@ export function VoiceTtsSection({
 }: VoiceTtsSectionProps) {
   const t = useT();
   const { client } = useTeamHubRuntime();
-  const ttsPreference = useSyncExternalStore(
-    subscribeTtsEnabled,
-    () => readTtsEnabled(tenantId),
-    () => true,
-  );
 
   const engine: "local" | "system" =
     settings.tts_engine === "system" ? "system" : "local";
@@ -608,28 +397,17 @@ export function VoiceTtsSection({
   const [rawSystemVoices, setRawSystemVoices] = useState<
     SystemVoiceDescriptor[]
   >(() => readRawSystemVoices());
-  const [draftSpeed, setDraftSpeed] = useState<{
-    base: number;
-    value: number;
-  } | null>(null);
   const [playback, setPlayback] = useState<TtsPlaybackState>({
     status: "idle",
   });
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [manageOpen, setManageOpen] = useState(false);
 
   const playerRef = useRef<VoiceTtsPlayer | null>(null);
-  const speedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const player = createVoiceTtsPlayer();
     playerRef.current = player;
-    return () => {
-      player.stop();
-      if (speedTimerRef.current !== null) {
-        window.clearTimeout(speedTimerRef.current);
-      }
-    };
+    return () => player.stop();
   }, []);
 
   useEffect(() => {
@@ -657,7 +435,6 @@ export function VoiceTtsSection({
   const library = useLocalTtsLibrary({
     computerId,
     computerOffline,
-    localSpeech,
     onBeforeSelect: stopPreview,
     onUpdateSettings,
     settings,
@@ -667,31 +444,6 @@ export function VoiceTtsSection({
   function handleSwitchToSystem() {
     stopPreview();
     onUpdateSettings({ tts_engine: "system", tts_voice: null });
-  }
-
-  const displayedSpeed =
-    draftSpeed && draftSpeed.base === savedSpeed
-      ? draftSpeed.value
-      : savedSpeed;
-
-  function commitSpeed(next: number) {
-    if (speedTimerRef.current !== null) {
-      window.clearTimeout(speedTimerRef.current);
-      speedTimerRef.current = null;
-    }
-    onUpdateSettings({ tts_speed: next }, { forwardTtsConfigure: true });
-  }
-
-  function handleSpeedChange(next: number) {
-    const rounded = Math.round(next * 100) / 100;
-    setDraftSpeed({ base: savedSpeed, value: rounded });
-    if (speedTimerRef.current !== null) {
-      window.clearTimeout(speedTimerRef.current);
-    }
-    speedTimerRef.current = window.setTimeout(() => {
-      speedTimerRef.current = null;
-      onUpdateSettings({ tts_speed: rounded }, { forwardTtsConfigure: true });
-    }, SLIDER_DEBOUNCE_MS);
   }
 
   const localVoices = useMemo(
@@ -744,7 +496,6 @@ export function VoiceTtsSection({
     engine === "local" && isCloningVoice(activeLocalVoice);
 
   const localModelReady = Boolean(
-    localSpeech &&
     computerId &&
     !computerOffline &&
     library.view?.available &&
@@ -761,9 +512,6 @@ export function VoiceTtsSection({
   const selectedModelHasError = Boolean(library.selectedModel?.error);
   useEffect(() => {
     if (
-      !localSpeech ||
-      !ttsPreference ||
-      liveActive ||
       engine !== "local" ||
       !library.canAct ||
       !computerId ||
@@ -789,15 +537,12 @@ export function VoiceTtsSection({
     computerId,
     engine,
     library.canAct,
-    liveActive,
-    localSpeech,
     selectedModelHasError,
     selectedModelId,
     selectedModelState,
     settings.tts_coexist_policy,
     settings.use_gpu,
     tenantId,
-    ttsPreference,
   ]);
 
   const staticPreviewUrl =
@@ -812,7 +557,7 @@ export function VoiceTtsSection({
 
   const previewDisabledTitle =
     engine === "local" && !canPreview
-      ? computerOffline || !computerId || !localSpeech
+      ? computerOffline || !computerId
         ? t(m.ttsPreviewNeedsOnlineComputer)
         : t(m.ttsPreviewNeedsDownload)
       : undefined;
@@ -844,7 +589,7 @@ export function VoiceTtsSection({
         modelId: library.selectedModel?.id,
         onProgress: setPlayback,
         sampleRate: library.selectedModel?.sample_rate,
-        speed: displayedSpeed,
+        speed: savedSpeed,
         ...(staticPreviewUrl ? { staticPreviewUrl } : {}),
         tenantId,
         text: t(m.ttsPreviewSample),
@@ -870,37 +615,8 @@ export function VoiceTtsSection({
     }
   }
 
-  const installedTtsModels = useMemo(
-    () =>
-      library.view?.available
-        ? library.models.filter(
-            (model) => model.state === "idle" || model.state === "loaded",
-          )
-        : [],
-    [library.models, library.view?.available],
-  );
-  const hasLocalTtsDownloaded = installedTtsModels.length > 0;
-  const hasTtsReady = engine === "system" || hasLocalTtsDownloaded;
-  const ttsActive = hasTtsReady && ttsPreference;
-  const ttsScopeActive = ttsActive && !liveActive;
-  const ttsScopeLabel = !ttsActive
-    ? t(m.scopeOff)
-    : liveActive
-      ? t(m.scopeReadAloudOnly)
-      : t(m.scopeVoiceModeActive);
-
-  const activeTtsSelectValue =
-    engine === "system"
-      ? SYSTEM_TTS_ENGINE_VALUE
-      : library.selectedModel &&
-          (library.selectedModel.state === "idle" ||
-            library.selectedModel.state === "loaded")
-        ? library.selectedModel.id
-        : "";
-
   const ttsRuntime = library.view?.runtime;
   const ttsRuntimeFailed = Boolean(
-    localSpeech &&
     engine === "local" &&
     library.view?.available &&
     ttsRuntime?.state === "error" &&
@@ -908,7 +624,6 @@ export function VoiceTtsSection({
       ttsRuntime.active_model === library.selectedModel?.id),
   );
   const ttsFallbackNotice =
-    localSpeech &&
     engine === "local" &&
     ttsRuntime?.fallback_reason &&
     library.selectedModel &&
@@ -916,160 +631,56 @@ export function VoiceTtsSection({
       ? ttsFallbackReasonCopy(ttsRuntime.fallback_reason, t)
       : undefined;
 
-  function handleSelectTtsOption(nextValue: string) {
-    if (nextValue === SYSTEM_TTS_ENGINE_VALUE) {
-      handleSwitchToSystem();
-      return;
-    }
-    library.handleSelectModel(nextValue);
-  }
-
   return (
-    <section
-      aria-labelledby="voice-read-aloud-heading"
-      className="space-y-2.5"
-      data-voice-tts-section
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {embedded ? (
-          <h2
-            className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-            id="voice-read-aloud-heading"
-          >
-            {t(m.ttsSectionHeading)}
-          </h2>
-        ) : (
-          <div>
-            <h2
-              className="text-base font-medium text-foreground"
-              id="voice-read-aloud-heading"
-            >
-              {t(m.ttsSectionHeading)}
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t(m.ttsSectionDescription)}
-            </p>
+    <SettingsSection title={t(m.speakingHeading)}>
+      <div data-voice-tts-section>
+        {library.actionError ? (
+          <div className="mb-2.5">
+            <FormFeedback tone="danger">{library.actionError}</FormFeedback>
           </div>
-        )}
-        <div className="flex items-center gap-2.5">
-          {embedded ? (
-            <span
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
-                ttsScopeActive
-                  ? "border-border/70 bg-card text-app-success"
-                  : "border-border/60 text-muted-foreground",
-              )}
-            >
-              {ttsScopeActive ? (
-                <span
-                  aria-hidden="true"
-                  className="size-1.5 shrink-0 rounded-full bg-app-success"
-                />
-              ) : null}
-              <span>{ttsScopeLabel}</span>
-            </span>
-          ) : null}
-          <input
-            aria-label={t(m.ttsSectionHeading)}
-            checked={ttsActive}
-            className="agent-connector-switch shrink-0"
-            disabled={!hasTtsReady}
-            onChange={(event) => {
-              const next = event.target.checked;
-              if (!next) stopPreview();
-              writeTtsEnabled(tenantId, next);
-            }}
-            role="switch"
-            type="checkbox"
-          />
-        </div>
+        ) : ttsRuntimeFailed && !library.selectedModel?.error ? (
+          // A model carrying its own error already shows it on its row.
+          <div className="mb-2.5">
+            <FormFeedback tone="danger">
+              {ttsRuntime?.fallback_detail || t(m.statusLoadFailed)}
+            </FormFeedback>
+          </div>
+        ) : ttsFallbackNotice ? (
+          <p
+            className="mb-2.5 px-1 text-xs text-muted-foreground"
+            role="status"
+          >
+            {ttsFallbackNotice}
+          </p>
+        ) : null}
+        <VoiceTtsModelRow
+          canAct={library.canAct}
+          canRefresh={library.canRefresh}
+          computerId={computerId}
+          computerName={computerName}
+          computerOffline={computerOffline}
+          engine={engine}
+          isError={library.ttsQuery.isError}
+          isLoading={library.ttsQuery.isLoading}
+          localSpeech
+          models={library.models}
+          onCancel={library.handleCancel}
+          onDownload={library.handleDownload}
+          onRefresh={() => library.refreshMutation.mutate()}
+          onRemoveRequest={library.setDeleteTarget}
+          onRetryQuery={() => void library.ttsQuery.refetch()}
+          onSelectModel={library.handleSelectModel}
+          onSwitchToSystem={handleSwitchToSystem}
+          pendingAction={library.pendingAction}
+          refreshing={library.refreshMutation.isPending}
+          savingSettings={savingSettings}
+          selectedModel={library.selectedModel}
+          tenantId={tenantId}
+          view={library.view}
+        />
       </div>
 
-      {library.actionError && !manageOpen ? (
-        <FormFeedback tone="danger">{library.actionError}</FormFeedback>
-      ) : null}
-
-      <div
-        className={cn(
-          "divide-y divide-border/50 rounded-2xl bg-card shadow-sm transition-opacity",
-          !ttsActive && "opacity-55",
-        )}
-      >
-        {/* Row 1: Model selector + Manage… modal trigger */}
-        <div className="space-y-2.5 px-4 py-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="min-w-0 flex-1 text-sm font-medium text-foreground">
-              {t(m.modelRowLabel)}
-            </p>
-            <div className="flex shrink-0 items-center gap-2">
-              <div className="w-44 max-w-full flex-none">
-                <Select
-                  aria-label={t(m.modelRowLabel)}
-                  className={voiceModelSelectClassName}
-                  disabled={savingSettings}
-                  onValueChange={handleSelectTtsOption}
-                  placeholder={t(m.modelNotConfigured)}
-                  popupClassName={voiceModelPopupClassName}
-                  value={activeTtsSelectValue}
-                >
-                  {localSpeech
-                    ? installedTtsModels.map((model) => (
-                        <SelectItem
-                          key={model.id}
-                          triggerLabel={speechModelDisplayName(
-                            model.name,
-                            model.id,
-                          )}
-                          value={model.id}
-                        >
-                          <VoiceModelOption
-                            modelId={model.id}
-                            name={speechModelDisplayName(model.name, model.id)}
-                            selected={model.id === activeTtsSelectValue}
-                          />
-                        </SelectItem>
-                      ))
-                    : null}
-                  <SelectItem
-                    separated={localSpeech && installedTtsModels.length > 0}
-                    triggerLabel={t(m.ttsEngineSystem)}
-                    value={SYSTEM_TTS_ENGINE_VALUE}
-                  >
-                    <VoiceModelOption
-                      name={t(m.ttsEngineSystem)}
-                      selected={
-                        activeTtsSelectValue === SYSTEM_TTS_ENGINE_VALUE
-                      }
-                    />
-                  </SelectItem>
-                </Select>
-              </div>
-              {localSpeech ? (
-                <Button
-                  onClick={() => setManageOpen(true)}
-                  size="compact"
-                  tone={!hasTtsReady ? "primary" : "secondary"}
-                >
-                  {t(m.actionManageModels)}
-                </Button>
-              ) : null}
-            </div>
-          </div>
-
-          {ttsRuntimeFailed ? (
-            <FormFeedback tone="danger">
-              {library.selectedModel?.error?.message ||
-                ttsRuntime?.fallback_detail ||
-                t(m.statusLoadFailed)}
-            </FormFeedback>
-          ) : ttsFallbackNotice ? (
-            <p className="text-xs text-muted-foreground" role="status">
-              {ttsFallbackNotice}
-            </p>
-          ) : null}
-        </div>
-
+      <SettingsCard>
         {/* Row 2: Voice selector + inline Preview button */}
         <div className="space-y-3 px-4 py-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1199,121 +810,12 @@ export function VoiceTtsSection({
             </div>
           ) : null}
         </div>
-
-        {/* Row 3: Speed slider */}
-        <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="min-w-0 flex-1 text-sm font-medium text-foreground">
-            {t(m.ttsSpeedLabel)}
-          </p>
-          <div className="flex shrink-0 items-center gap-3 sm:w-64">
-            <input
-              aria-label={t(m.ttsSpeedLabel)}
-              aria-valuetext={formatSpeedBadge(displayedSpeed)}
-              className="voice-range-slider flex-1"
-              max={2}
-              min={0.5}
-              onBlur={() => {
-                if (draftSpeed && draftSpeed.base === savedSpeed) {
-                  commitSpeed(draftSpeed.value);
-                }
-              }}
-              onChange={(event) =>
-                handleSpeedChange(Number(event.target.value))
-              }
-              onPointerUp={() => {
-                if (draftSpeed && draftSpeed.base === savedSpeed) {
-                  commitSpeed(draftSpeed.value);
-                }
-              }}
-              step={0.05}
-              type="range"
-              value={displayedSpeed}
-            />
-            <span className="w-12 text-right font-mono text-xs font-medium tabular-nums text-foreground">
-              {formatSpeedBadge(displayedSpeed)}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {manageOpen ? (
-        <ModalDialog
-          closeOnBackdrop
-          description={t(m.manageModelsDescription)}
-          footer={
-            <div className="flex w-full items-center justify-between gap-3">
-              <Link
-                className="text-xs font-medium text-app-link underline-offset-2 hover:underline"
-                onClick={() => setManageOpen(false)}
-                to={`/t/${tenantId}/settings/models`}
-              >
-                {t(m.openModelsSettings)}
-              </Link>
-              <Button
-                onClick={() => setManageOpen(false)}
-                size="compact"
-                tone="primary"
-              >
-                {t(commonMessages.done)}
-              </Button>
-            </div>
-          }
-          headerActions={
-            library.canRefresh ? (
-              <Button
-                aria-label={t(m.ttsRefreshAction)}
-                loading={library.refreshMutation.isPending}
-                onClick={() => library.refreshMutation.mutate()}
-                size="compact"
-                title={t(m.ttsRefreshAction)}
-                tone="ghost"
-              >
-                {library.refreshMutation.isPending ? null : (
-                  <Icon icon={RefreshIcon} size={14} />
-                )}
-              </Button>
-            ) : undefined
-          }
-          onClose={() => setManageOpen(false)}
-          size="lg"
-          title={t(m.manageTtsTitle)}
-        >
-          <div className="space-y-3 px-5 py-4">
-            {library.actionError ? (
-              <FormFeedback tone="danger">{library.actionError}</FormFeedback>
-            ) : null}
-            <VoiceTtsModelRow
-              canAct={library.canAct}
-              canRefresh={library.canRefresh}
-              computerId={computerId}
-              computerName={computerName}
-              computerOffline={computerOffline}
-              engine={engine}
-              isError={library.ttsQuery.isError}
-              isLoading={library.ttsQuery.isLoading}
-              localSpeech={localSpeech}
-              models={library.models}
-              onCancel={library.handleCancel}
-              onDownload={library.handleDownload}
-              onRefresh={() => library.refreshMutation.mutate()}
-              onRemoveRequest={library.setDeleteTarget}
-              onRetryQuery={() => void library.ttsQuery.refetch()}
-              onSelectModel={library.handleSelectModel}
-              onSwitchToSystem={handleSwitchToSystem}
-              pendingAction={library.pendingAction}
-              refreshing={library.refreshMutation.isPending}
-              savingSettings={savingSettings}
-              selectedModel={library.selectedModel}
-              tenantId={tenantId}
-              view={library.view}
-            />
-          </div>
-        </ModalDialog>
-      ) : null}
+      </SettingsCard>
 
       <TtsModelDialogs
         deleteTarget={library.deleteTarget}
         licenseTarget={library.licenseTarget}
+        models={library.models}
         onCloseDelete={() => library.setDeleteTarget(null)}
         onCloseLicense={() => library.setLicenseTarget(null)}
         onConfirmDelete={library.handleConfirmDelete}
@@ -1324,6 +826,6 @@ export function VoiceTtsSection({
           library.startDownload(target);
         }}
       />
-    </section>
+    </SettingsSection>
   );
 }

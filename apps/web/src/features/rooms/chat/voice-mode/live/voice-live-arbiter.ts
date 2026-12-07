@@ -46,6 +46,15 @@ export function continuesTurn(earlier: string, later: string) {
   );
 }
 
+/**
+ * The later turn re-commits the exact same unanswered words (for example after
+ * an empty barge-in re-commits carried speech with no new words).
+ */
+function repeatsUnansweredTurn(earlier: string, later: string) {
+  const before = comparableSpeech(earlier);
+  return before.length >= 2 && before === comparableSpeech(later);
+}
+
 const pageSyncMs = 700;
 
 export interface VoicePageSource {
@@ -303,19 +312,26 @@ export function createVoiceLiveArbiter(options: {
         previous &&
         !previous.posted &&
         previous.text !== undefined &&
-        continuesTurn(previous.text, text)
+        (continuesTurn(previous.text, text) ||
+          (!previous.shown && repeatsUnansweredTurn(previous.text, text)))
       ) {
         previous.continued = true;
         previous.settle();
-        // Replace the un-replied shorter bubble in the voice window too so
-        // merged continuations never render twice while saving once.
+        // Replace the un-replied bubble in the voice window too so merged
+        // continuations and identical re-commits never render twice while saving once.
         if (!previous.shown) {
           const previousIndex = transcript.findIndex(
             (item) => item.id === previousId,
           );
           if (previousIndex >= 0) transcript.splice(previousIndex, 1);
         }
-      } else if (previous && !previous.posted) previous.superseded = true;
+      } else if (previous && !previous.posted) {
+        previous.superseded = true;
+        // Settle the superseded turn immediately so it saves in chronological
+        // order and never stalls later turns in VoiceModeController's serial
+        // queue until the 20 s turn-settle timeout expires.
+        previous.settle();
+      }
       writeLine({ id: turnId, speaker: "you", text });
       const sendTurn = options.prepare(text, turnId);
       activePartialTurnId = undefined;

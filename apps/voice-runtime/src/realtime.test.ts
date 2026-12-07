@@ -201,6 +201,7 @@ describe("cascadedInstructions", () => {
       "Multi-source recall",
       "Never use start_task for personal memory recall, Wiki lookups, checking reminders or follow-ups, reading meetings, or checking mail/calendar.",
       "end_voice_mode",
+      "never narrate intermediate steps",
       localTimeRule(now),
     ]) {
       expect(rules).toContain(want);

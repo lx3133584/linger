@@ -39,8 +39,6 @@ function createTenantFlagStore(prefix: string) {
 }
 
 const liveModeStore = createTenantFlagStore("linger.voice.live_enabled.");
-const asrEnabledStore = createTenantFlagStore("linger.voice.asr_enabled.");
-const ttsEnabledStore = createTenantFlagStore("linger.voice.tts_enabled.");
 
 export function liveModeStorageKey(tenantId: string) {
   return liveModeStore.storageKey(tenantId);
@@ -57,40 +55,6 @@ export function writeLiveModeEnabled(tenantId: string, enabled: boolean) {
 
 export function subscribeLiveModeEnabled(listener: () => void): () => void {
   return liveModeStore.subscribe(listener);
-}
-
-export function asrEnabledStorageKey(tenantId: string) {
-  return asrEnabledStore.storageKey(tenantId);
-}
-
-/** Whether the user enables Speech-to-text voice dictation. */
-export function readAsrEnabled(tenantId: string): boolean {
-  return asrEnabledStore.read(tenantId);
-}
-
-export function writeAsrEnabled(tenantId: string, enabled: boolean) {
-  asrEnabledStore.write(tenantId, enabled);
-}
-
-export function subscribeAsrEnabled(listener: () => void): () => void {
-  return asrEnabledStore.subscribe(listener);
-}
-
-export function ttsEnabledStorageKey(tenantId: string) {
-  return ttsEnabledStore.storageKey(tenantId);
-}
-
-/** Whether the user enables Text-to-speech spoken replies and read-aloud. */
-export function readTtsEnabled(tenantId: string): boolean {
-  return ttsEnabledStore.read(tenantId);
-}
-
-export function writeTtsEnabled(tenantId: string, enabled: boolean) {
-  ttsEnabledStore.write(tenantId, enabled);
-}
-
-export function subscribeTtsEnabled(listener: () => void): () => void {
-  return ttsEnabledStore.subscribe(listener);
 }
 
 export function readDeviceBinding(

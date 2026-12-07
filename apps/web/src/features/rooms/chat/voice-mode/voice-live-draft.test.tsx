@@ -175,7 +175,7 @@ describe("VoiceLiveDraftRow", () => {
     ).toHaveAttribute("aria-checked", "true");
   });
 
-  it("navigates to ?tab=local without runtime and omits CTA on SaaS, local ASR, or mic errors", () => {
+  it("navigates to Voice settings without runtime and omits CTA on SaaS, local ASR, or mic errors", () => {
     function LocationProbe() {
       const location = useLocation();
       return (
@@ -221,7 +221,7 @@ describe("VoiceLiveDraftRow", () => {
       screen.getByRole("button", { name: "Switch to Local Speech" }),
     );
     expect(screen.getByTestId("draft-location")).toHaveTextContent(
-      "/t/tenant-1/settings/voice?tab=local",
+      "/t/tenant-1/settings/voice",
     );
 
     // SaaS (local_speech_enabled: false) omits the CTA.

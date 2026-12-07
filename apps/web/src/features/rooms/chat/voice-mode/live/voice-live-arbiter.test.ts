@@ -192,17 +192,17 @@ describe("voice live arbiter", () => {
     void f.arbiter.prepareTurn("lt_1", "Look at the group made earlier")();
     void f.arbiter.prepareTurn("lt_2", "then jump to the chat window")();
     f.arbiter.receive({ type: "reply_done", turn_id: "lt_2", text: "Done" });
-    await vi.advanceTimersByTimeAsync(voiceLiveTurnSettleMs);
+    await vi.advanceTimersByTimeAsync(0);
     expect(f.posts).toEqual([
-      {
-        text: "then jump to the chat window",
-        eventId: "lt_2",
-        marker: { voice_session_id: "live-session", turn_id: "lt_2" },
-      },
       {
         text: "Look at the group made earlier",
         eventId: "lt_1",
         marker: { voice_session_id: "live-session", turn_id: "lt_1" },
+      },
+      {
+        text: "then jump to the chat window",
+        eventId: "lt_2",
+        marker: { voice_session_id: "live-session", turn_id: "lt_2" },
       },
     ]);
   });
@@ -227,6 +227,33 @@ describe("voice live arbiter", () => {
     ]);
     expect(continuesTurn("Note for me.", "Note for me, tomorrow")).toBe(true);
     expect(continuesTurn("O", "OK")).toBe(false);
+  });
+
+  it("deduplicates an identical unanswered turn re-committed after an empty barge-in", async () => {
+    const f = fixture();
+    void f.arbiter.prepareTurn("lt_1", "Can you speak in English.")();
+    void f.arbiter.prepareTurn("lt_2", "Can you speak in English.")();
+    f.arbiter.receive({
+      type: "reply_done",
+      turn_id: "lt_2",
+      text: "Sure thing, switching to English.",
+    });
+    await vi.waitFor(() => expect(f.posts).toHaveLength(1));
+    expect(f.posts).toEqual([
+      {
+        text: "Can you speak in English.",
+        eventId: "lt_2",
+        marker: { voice_session_id: "live-session", turn_id: "lt_2" },
+      },
+    ]);
+    expect(f.transcript()).toEqual([
+      { id: "lt_2", speaker: "you", text: "Can you speak in English." },
+      {
+        id: "lt_2:reply",
+        speaker: "live",
+        text: "Sure thing, switching to English.",
+      },
+    ]);
   });
 
   it("reads and operates the page for the live model", async () => {

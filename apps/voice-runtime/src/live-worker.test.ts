@@ -3599,6 +3599,31 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("immediately settles reply_done when a started response finishes without producing output", async () => {
+    const test = await harness();
+    test.session().emit(
+      { type: "speech_started", itemId: "item-empty" },
+      {
+        type: "transcript_completed",
+        itemId: "item-empty",
+        text: "Can you hear me?",
+      },
+      { type: "response_started" },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() => expect(test.ofType("user_turn")).toHaveLength(1));
+    const turnId = test.ofType("user_turn")[0]!.turn_id;
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_done")).toContainEqual({
+        type: "reply_done",
+        turn_id: turnId,
+        text: "",
+      }),
+    );
+    expect(test.ofType("session_failure")).toEqual([]);
+    await test.shutdown();
+  });
+
   it("immediately emits session_failure when provider_error reports an unavailable runtime", async () => {
     const test = await harness();
     test.session().emit(

@@ -1007,14 +1007,17 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   requires persisted turn or tool call IDs).
 - Background model calls (`execute` `model_invoke`, Computer 0.67.0 or later)
   run isolated headless `agy` (`--input-format text|stream-json --output-format stream-json`,
-  `--disable-slash-commands`, `--json-schema` for structured outputs, and a sealed
-  `PreToolUse` hook denying all tools or allowing only `finish` when `--json-schema`
-  is active) inside an isolated `--gemini_dir` seeded with user OAuth token and
-  settings while preserving `HOME`/`USERPROFILE` for OS keyring auth, leaving
-  `~/.gemini/antigravity-cli` untouched. Calls naming a `session_key` reuse
-  resident processes in `AntigravityModelSessions` (`model-invoke/antigravity-sessions`
-  under the state directory); workspace mode answers `unsupported`. Local Skill
-  scans and local models do not support Antigravity.
+  `--disable-slash-commands`, `--json-schema` for non-streaming structured outputs,
+  and a sealed `PreToolUse` hook denying all tools or allowing only `finish` when
+  `--json-schema` is active) inside an isolated `--gemini_dir` seeded with user OAuth
+  token and settings while preserving `HOME`/`USERPROFILE` for OS keyring auth, leaving
+  `~/.gemini/antigravity-cli` untouched. Streaming structured calls (`stream_deltas`,
+  such as cascaded live voice) omit `--json-schema` and embed the JSON schema once in
+  the cached instructions so `agy` streams `text_delta` incrementally instead of
+  buffering behind an internal `finish` tool call and `PreToolUse` hook subprocess.
+  Calls naming a `session_key` reuse resident processes in `AntigravityModelSessions`
+  (`model-invoke/antigravity-sessions` under the state directory); workspace mode
+  answers `unsupported`. Local Skill scans and local models do not support Antigravity.
 - The Gateway hello leaves out the Antigravity diagnostic while `agy` is not
   installed, so such a Computer still connects to an Agent Service released
   before Antigravity support. When `agy` is installed later, the next

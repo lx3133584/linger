@@ -1244,6 +1244,7 @@ export class LiveVoiceWorker {
       case "response_finished": {
         const errored = this.responseErrored;
         this.responseErrored = false;
+        const responseWasStarted = this.responseStartedAt !== undefined;
         if (this.pendingSpeech) {
           const speech = this.pendingSpeech;
           if (event.canceled && this.pendingSpeechInterrupted) {
@@ -1260,7 +1261,7 @@ export class LiveVoiceWorker {
           this.finishReply(event.canceled);
         } else {
           if (
-            errored &&
+            (errored || responseWasStarted) &&
             !event.canceled &&
             !event.updateId &&
             this.latestTurn &&

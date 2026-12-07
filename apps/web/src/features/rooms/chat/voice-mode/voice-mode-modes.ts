@@ -2,12 +2,10 @@ import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
 
 import type { VoiceModeModes } from "./voice-mode-session";
 
-/** The Human's Voice Mode switches; each defaults to on. */
+/** The Human's Voice Mode choice; it defaults to xAI Live. */
 export interface VoiceModePreferences {
-  readonly asrEnabled?: boolean;
-  /** Whether xAI Live is selected over Standard (STT + TTS) in Voice Settings. */
+  /** Whether Voice Settings uses Cloud (xAI Live) rather than Local speech. */
   readonly liveEnabled?: boolean;
-  readonly ttsEnabled?: boolean;
 }
 
 /** The Voice Mode kinds a policy offers: dictation, or live (xAI or cascaded Standard). */
@@ -15,21 +13,15 @@ export function voiceModes(
   policy: TeamHubVoiceMediaPolicy | undefined,
   preferences?: VoiceModePreferences,
 ): VoiceModeModes {
-  const dictation =
-    (preferences?.asrEnabled ?? true) && policy?.voice_media_supported === true;
+  const dictation = policy?.voice_media_supported === true;
   const xaiLive =
     (preferences?.liveEnabled ?? true) && policy?.live_supported === true;
   if (xaiLive) {
     return { dictation, live: true };
   }
-  // Standard (cascaded Live) is the non-xAI engine selected when liveEnabled is
-  // false or no xAI key is present, so it depends on STT and TTS switches
-  // rather than the xAI liveEnabled preference.
-  const cascadedLive =
-    (preferences?.asrEnabled ?? true) &&
-    (preferences?.ttsEnabled ?? true) &&
-    policy?.cascaded_live_supported === true;
-  if (cascadedLive) {
+  // Cascaded Live (local speech, the model, local speech synthesis) runs when
+  // xAI Live is not chosen or has no key.
+  if (policy?.cascaded_live_supported === true) {
     return { dictation, live: true, liveEngine: "cascaded" };
   }
   return { dictation, live: false };

@@ -3,7 +3,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
 import { tryAcquireVoicePublisherLease } from "@/features/rooms/voice-control/voice-publisher-lease";
-import { readTtsEnabled } from "@/features/rooms/voice-control/voice-control-storage";
 import {
   VoiceModeController,
   VoiceModeReopen,
@@ -222,11 +221,7 @@ export function runVoiceModeSession({
       tenantId,
       roomId,
       startedAt,
-      isActive: () =>
-        entered() &&
-        mode === "dictation" &&
-        !soundOff() &&
-        readTtsEnabled(tenantId),
+      isActive: () => entered() && mode === "dictation" && !soundOff(),
       onReply: (reply) => {
         if (reply.engine === "system") {
           dictationConnection?.cancelReplySpeech?.("system_reply");

@@ -25,21 +25,22 @@ import { SileroSpeechActivityDetector } from "./voice-activity.js";
 import { XaiLiveSession } from "./xai-live.js";
 
 // Local batch-segment ASR timing for Live mode: close segments after a 280 ms
-// pause so SenseVoice/Qwen3-ASR begins decoding early, require a fresh final
-// before committing so trailing words are never truncated, disable mid-pause
-// speculation to protect stateful prompt caches, and allow natural inter-sentence
-// pauses before committing a turn.
+// pause so SenseVoice/Qwen3-ASR begins decoding early, pace partials at 900 ms
+// so short utterances do not launch a doomed partial right before segment close
+// and queue the final behind it on a single-worker sidecar, require a fresh
+// final before committing so trailing words are never truncated, and disable
+// mid-pause speculation to protect stateful prompt caches.
 const CASCADED_LOCAL_ASR_SEGMENT_CLOSE_MS = 280;
 const CASCADED_LOCAL_ASR_TURN_END_MS = 900;
-const CASCADED_LOCAL_ASR_PARTIAL_INTERVAL_MS = 450;
+const CASCADED_LOCAL_ASR_PARTIAL_INTERVAL_MS = 900;
 const CASCADED_LOCAL_TURN_CONTROLLER_OPTIONS = {
   requireFinalForCommit: true,
   disableSpeculation: true,
-  preemptSilenceMs: 320,
-  fastCommitSilenceMs: 650,
-  mediumCommitSilenceMs: 900,
-  patientCommitSilenceMs: 1_500,
-  shortUtteranceSilenceMs: 650,
+  preemptSilenceMs: 280,
+  fastCommitSilenceMs: 450,
+  mediumCommitSilenceMs: 650,
+  patientCommitSilenceMs: 950,
+  shortUtteranceSilenceMs: 450,
 } as const;
 
 export default defineAgent({

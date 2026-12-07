@@ -64,6 +64,17 @@ describe("StreamingJsonStringFieldExtractor", () => {
     const nullVal = new StreamingJsonStringFieldExtractor("speech");
     expect(nullVal.push('{"speech":null,"tool_calls":[]}')).toBe("");
   });
+
+  it("continues scanning into a second JSON object when a concatenated prefix object has empty speech", () => {
+    const raw =
+      '{"speech":"","tool_calls":[]}{"speech":"Hear you loud and clear.","tool_calls":[]}';
+    const extractor = new StreamingJsonStringFieldExtractor("speech");
+    let out = "";
+    for (let i = 0; i < raw.length; i += 3) {
+      out += extractor.push(raw.slice(i, i + 3));
+    }
+    expect(out).toBe("Hear you loud and clear.");
+  });
 });
 
 describe("voice-live-llm-http", () => {
@@ -306,7 +317,8 @@ describe("voice-live-llm-http", () => {
     );
     expect(instructions).not.toContain('"additionalProperties"');
     expect(instructions).not.toContain("Verbose goal description");
-    expect(instructions.length).toBeLessThan(longDesc.length + 1_650);
+    expect(instructions).toContain('{"speech":"...","tool_calls":[]}');
+    expect(instructions.length).toBeLessThan(longDesc.length + 1_750);
   });
 
   it("recovers missing speech when tool_calls are present without retrying", async () => {
@@ -596,6 +608,110 @@ describe("recoverVoiceLiveTurnOutput", () => {
         allowed,
       ),
     ).toBeUndefined();
+  });
+
+  it("skips an empty leading JSON object and recovers substantive speech and tool_calls from concatenated JSON", () => {
+    expect(
+      recoverVoiceLiveTurnOutput(
+        '{"speech":"","tool_calls":[]}{"speech":"Hear you loud and clear.","tool_calls":[]}',
+        allowed,
+      ),
+    ).toEqual({
+      speech: "Hear you loud and clear.",
+      tool_calls: [],
+    });
+    expect(
+      recoverVoiceLiveTurnOutput(
+        '{"speech":"","tool_calls":[]}{"speech":"Checking your calendar.","tool_calls":[{"name":"list_calendar","arguments_json":"{\\"range\\":\\"today\\"}"}]}',
+        allowed,
+      ),
+    ).toEqual({
+      speech: "Checking your calendar.",
+      tool_calls: [
+        { name: "list_calendar", arguments_json: '{"range":"today"}' },
+      ],
+    });
+  });
+
+  it("retries when a non-warmup turn returns empty speech and no tool_calls, but accepts empty warmup turns", async () => {
+    const callSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        model: "localmodels-byok/inkling-2-mini",
+        statefulSession: true,
+        sessionInstanceId: "inst-live-2",
+        output: { speech: "", tool_calls: [] },
+      })
+      .mockResolvedValueOnce({
+        model: "localmodels-byok/inkling-2-mini",
+        statefulSession: true,
+        sessionInstanceId: "inst-live-2",
+        output: { speech: "I can hear you clearly.", tool_calls: [] },
+      })
+      .mockResolvedValueOnce({
+        model: "localmodels-byok/inkling-2-mini",
+        statefulSession: true,
+        sessionInstanceId: "inst-live-2",
+        output: { speech: "", tool_calls: [] },
+      });
+    const app = createApp({
+      call: callSpy,
+      text: vi.fn(),
+    } as unknown as ModelCall);
+
+    const turnRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant_1",
+        owner_actor_id: "human_1",
+        session_key: "live-sess-empty",
+        expected_session_instance_id: "inst-live-2",
+        turn_key: "vs_1:turn_2",
+        instructions: "Be brief.",
+        input: "USER: Can you hear me?",
+        tools: [
+          {
+            name: "recall_memory",
+            description: "Recall memory",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      }),
+    });
+    const turnBody = await turnRes.text();
+    expect(turnBody).toContain("I can hear you clearly.");
+    expect(turnBody).not.toContain("event: error");
+    expect(callSpy).toHaveBeenCalledTimes(2);
+    expect(callSpy.mock.calls[1]![0]).toMatchObject({
+      key: "vs_1:turn_2:retry1",
+      sessionKey: "live-sess-empty",
+      expectedSessionInstanceId: "inst-live-2",
+    });
+
+    const warmupRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant_1",
+        owner_actor_id: "human_1",
+        session_key: "live-sess-empty",
+        turn_key: "vs_1:warmup",
+        instructions: "Be brief.",
+        input: "## Session Readiness\nProbe",
+        tools: [
+          {
+            name: "recall_memory",
+            description: "Recall memory",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      }),
+    });
+    const warmupBody = await warmupRes.text();
+    expect(warmupBody).toContain("event: done");
+    expect(warmupBody).not.toContain("event: error");
+    expect(callSpy).toHaveBeenCalledTimes(3);
   });
 
   it("preserves sessionKey and expectedSessionInstanceId on :retry1 when attempt 1 stayed stateful", async () => {

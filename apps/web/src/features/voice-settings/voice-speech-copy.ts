@@ -1,5 +1,4 @@
 import type {
-  TeamHubLocalSpeechEffectiveDevice,
   TeamHubLocalSpeechErrorCode,
   TeamHubLocalSpeechFallbackReason,
   TeamHubLocalSpeechModel,
@@ -63,12 +62,6 @@ export function fallbackReasonCopy(
   t: Translate,
 ): string {
   return t(fallbackMessages[reason]);
-}
-
-export function isGpuDevice(
-  device: TeamHubLocalSpeechEffectiveDevice | null | undefined,
-): boolean {
-  return Boolean(device && device !== "cpu");
 }
 
 export function speechActionErrorCopy(
@@ -270,36 +263,6 @@ export function speechModelDescription(
   return t(m.modelLanguagesCount, { count: model.language_count });
 }
 
-export interface SpeechModelDetailsMeta {
-  readonly parameters?: string;
-  readonly publisher?: string;
-  readonly quant?: string;
-  readonly sourceLabel?: string;
-  readonly sourceUrl?: string;
-}
-
-const knownSpeechModelMeta: Readonly<Record<string, SpeechModelDetailsMeta>> = {
-  "qwen3-asr-0.6b": {
-    parameters: "600M",
-    publisher: "Qwen",
-    quant: "INT8",
-    sourceLabel: "huggingface.co/Qwen/Qwen3-ASR-0.6B",
-    sourceUrl: "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
-  },
-  "sensevoice-small": {
-    parameters: "234M",
-    publisher: "FunAudioLLM",
-    quant: "INT8",
-    sourceLabel: "huggingface.co/FunAudioLLM/SenseVoiceSmall",
-    sourceUrl: "https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
-  },
-};
-
-function extractQuantFromModelName(name: string): string | undefined {
-  const match = /\(([A-Za-z0-9_.-]+)\)\s*$/u.exec(name.trim());
-  return match?.[1];
-}
-
 interface VoiceModelPresentation {
   readonly name: string;
   readonly feature: Message<string>;
@@ -353,17 +316,6 @@ export function speechModelDisplayName(name: string, modelId?: string): string {
   }
   const cleaned = name.replace(/\s*\([A-Za-z0-9_.-]+\)\s*$/u, "").trim();
   return cleaned || name;
-}
-
-export function speechModelDetailsMeta(
-  model: TeamHubLocalSpeechModel,
-): SpeechModelDetailsMeta {
-  if (Object.hasOwn(knownSpeechModelMeta, model.id)) {
-    return knownSpeechModelMeta[model.id]!;
-  }
-  return {
-    quant: extractQuantFromModelName(model.name),
-  };
 }
 
 /** Formats canonical license identifiers into human-readable display names. */

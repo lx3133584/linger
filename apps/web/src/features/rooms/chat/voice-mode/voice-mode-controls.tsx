@@ -32,17 +32,12 @@ import { voiceModeStatusLabel } from "./voice-mode-presentation";
 import { openVoicePip } from "./voice-pip";
 import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-key-dialog";
 import {
-  readAsrEnabled,
   readLiveModeEnabled,
-  readTtsEnabled,
-  subscribeAsrEnabled,
   subscribeLiveModeEnabled,
-  subscribeTtsEnabled,
   writeLiveModeEnabled,
 } from "@/features/rooms/voice-control/voice-control-storage";
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { resolveLocalSpeechPolicy } from "@/features/rooms/voice-control/local-speech-policy-wait";
-import { refreshVoiceMediaPolicy } from "@/features/voice-settings/voice-settings-queries";
 import { voiceModeAvailable, voiceModes } from "./voice-mode-modes";
 import { useT } from "@/i18n/use-translation";
 import { voiceModeMessages } from "./voice-mode.messages";
@@ -83,22 +78,10 @@ export function VoiceModeControls(props: {
     () => readLiveModeEnabled(tenantId),
     () => true,
   );
-  const asrPreference = useSyncExternalStore(
-    subscribeAsrEnabled,
-    () => readAsrEnabled(tenantId),
-    () => true,
-  );
-  const ttsPreference = useSyncExternalStore(
-    subscribeTtsEnabled,
-    () => readTtsEnabled(tenantId),
-    () => true,
-  );
   // xAI makes Voice Mode an xAI Live conversation when enabled; Standard uses cascaded Live (STT + local TTS) or dictation.
   const policy = props.policy;
   const modes: VoiceModeModes = voiceModes(policy, {
-    asrEnabled: asrPreference,
     liveEnabled: livePreference,
-    ttsEnabled: ttsPreference,
   });
   const supported = modes.dictation || modes.live;
   // A deployment that runs voice offers Voice Mode before any key exists;
@@ -140,21 +123,14 @@ export function VoiceModeControls(props: {
     waiting.current = wait;
     setStarting(true);
     setStartError(undefined);
-    const preferences = {
-      asrEnabled: asrPreference,
-      liveEnabled: livePreference,
-      ttsEnabled: ttsPreference,
-    };
-    // Local speech only dictates, so with dictation off nothing waits for it.
-    const answer = asrPreference
-      ? resolveLocalSpeechPolicy({
-          client: runtime.client,
-          tenantId,
-          ready: (fresh) => voiceModeAvailable(fresh, preferences),
-          signal: wait.signal,
-          onWaitingForLocalSpeech: () => setWaitingForLocal(true),
-        })
-      : refreshVoiceMediaPolicy(runtime.client, tenantId, wait.signal);
+    const preferences = { liveEnabled: livePreference };
+    const answer = resolveLocalSpeechPolicy({
+      client: runtime.client,
+      tenantId,
+      ready: (fresh) => voiceModeAvailable(fresh, preferences),
+      signal: wait.signal,
+      onWaitingForLocalSpeech: () => setWaitingForLocal(true),
+    });
     void answer
       .then((fresh) => {
         if (wait.signal.aborted) return;
@@ -279,9 +255,7 @@ export function VoiceModeControls(props: {
               }
               enter(
                 voiceModes(next, {
-                  asrEnabled: asrPreference,
                   liveEnabled: provider === "xai" ? true : livePreference,
-                  ttsEnabled: ttsPreference,
                 }),
               );
             }}
