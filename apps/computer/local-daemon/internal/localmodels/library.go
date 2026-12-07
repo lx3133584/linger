@@ -216,6 +216,10 @@ type Library struct {
 	// local Pi model selector for disk-synced models before a Python status
 	// snapshot populates current.
 	diskEngines map[string]string
+	// thinkingControls caches llama.cpp /props thinking-control modes keyed by
+	// "<normalizedBaseURL>|<servedModel>" so disk fast-path checks never hit
+	// the network on the user message -> provider_ready critical path.
+	thinkingControls map[string]string
 	// settleOnce starts the one installer lock probe; settledCh closes when
 	// it ends.
 	settleOnce sync.Once
@@ -316,6 +320,7 @@ func New(options Options) *Library {
 		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
 		healthURLs:            make(map[string]cachedHealthEndpoint),
 		diskEngines:           make(map[string]string),
+		thinkingControls:      make(map[string]string),
 		bgRefreshDelay:        250 * time.Millisecond,
 		launchCtx:             launchCtx,
 		launchCancel:          launchCancel,
@@ -795,7 +800,8 @@ func (l *Library) BootstrapDiskFastPath(ctx context.Context) {
 		}
 		l.recordHealthURL(rec)
 		if spec, ok := rec.toDirectPiSpec(); ok {
-			l.ensureDiskPiProfileSynced(scan.records, spec)
+			enriched := l.enrichLocalSpecsThinkingControl(ctx, []DirectPiModelSpec{spec})
+			l.ensureDiskPiProfileSynced(scan.records, enriched[0])
 		}
 	}
 }
@@ -931,7 +937,66 @@ func sameDirectPiSpecConfig(a, b DirectPiModelSpec) bool {
 		strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) &&
 		strings.TrimSpace(a.APIKeyFile) == strings.TrimSpace(b.APIKeyFile) &&
 		strings.TrimSpace(a.DefaultEffort) == strings.TrimSpace(b.DefaultEffort) &&
+		normalizePiThinkingControl(a.ThinkingControl) == normalizePiThinkingControl(b.ThinkingControl) &&
 		slices.Equal(a.Efforts, b.Efforts)
+}
+
+func localThinkingControlKey(spec DirectPiModelSpec) string {
+	return normalizeEndpointURL(spec.BaseURL) + "|" + strings.TrimSpace(spec.Model)
+}
+
+func (l *Library) applyCachedThinkingControls(specs []DirectPiModelSpec) []DirectPiModelSpec {
+	if l == nil || len(specs) == 0 {
+		return specs
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.thinkingControls) == 0 {
+		return specs
+	}
+	out := slices.Clone(specs)
+	for i := range out {
+		if out[i].ThinkingControl == "" {
+			if cached, ok := l.thinkingControls[localThinkingControlKey(out[i])]; ok {
+				out[i].ThinkingControl = cached
+			}
+		}
+	}
+	return out
+}
+
+func (l *Library) enrichLocalSpecsThinkingControl(ctx context.Context, specs []DirectPiModelSpec) []DirectPiModelSpec {
+	if l == nil || len(specs) == 0 {
+		return specs
+	}
+	out := l.applyCachedThinkingControls(specs)
+	for i := range out {
+		spec := out[i]
+		api := strings.TrimSpace(spec.API)
+		if api == "" {
+			api = "openai-completions"
+		}
+		if api != "openai-completions" || len(spec.Efforts) == 0 || spec.ThinkingControl != "" {
+			continue
+		}
+		if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok {
+			continue
+		}
+		key := localThinkingControlKey(spec)
+		probeCtx, cancel := context.WithTimeout(ctx, localLlamaPropsTimeout)
+		detected := probeLlamaThinkingControl(probeCtx, nil, spec.BaseURL, readLocalAPIKey(spec.APIKeyFile), true)
+		cancel()
+		if detected != "" {
+			out[i].ThinkingControl = detected
+			l.mu.Lock()
+			if l.thinkingControls == nil {
+				l.thinkingControls = make(map[string]string)
+			}
+			l.thinkingControls[key] = detected
+			l.mu.Unlock()
+		}
+	}
+	return out
 }
 
 func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpec DirectPiModelSpec) {
@@ -942,6 +1007,9 @@ func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpe
 	stateDir := tool.StateDirectory
 	if targetSpec.PiModel == "" && targetSpec.Provider != "" && targetSpec.Model != "" {
 		targetSpec.PiModel = targetSpec.Provider + "/" + targetSpec.Model
+	}
+	if enriched := l.applyCachedThinkingControls([]DirectPiModelSpec{targetSpec}); len(enriched) == 1 {
+		targetSpec = enriched[0]
 	}
 	l.mu.Lock()
 	if l.closed || l.stoppingCount > 0 {
@@ -1061,7 +1129,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 				}
 			}
 		}
-		loadedSpecs := collectLoadedDiskSpecs(scan.records, targetSpec)
+		loadedSpecs := l.applyCachedThinkingControls(collectLoadedDiskSpecs(scan.records, targetSpec))
 		l.mu.Lock()
 		l.recordDiskEnginesLocked(scan.records)
 		l.specs = loadedSpecs
@@ -1098,6 +1166,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 	if len(loadedSpecs) == 0 {
 		return nil, "", false
 	}
+	loadedSpecs = l.applyCachedThinkingControls(loadedSpecs)
 	l.mu.Lock()
 	l.recordDiskEnginesLocked(scan.records)
 	l.specs = loadedSpecs
@@ -1145,7 +1214,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		if tool != nil {
 			toolStateDir = tool.StateDirectory
 		}
-		effectiveSpecs = specsFromSnapshot(toolStateDir, snapshot, parsedSpecs)
+		effectiveSpecs = l.enrichLocalSpecsThinkingControl(ctx, specsFromSnapshot(toolStateDir, snapshot, parsedSpecs))
 		l.mu.Lock()
 		if l.stoppingCount > 0 || l.stopGen != startStopGen {
 			current := l.currentSnapshotLocked()

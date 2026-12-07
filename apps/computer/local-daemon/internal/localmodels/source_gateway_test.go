@@ -358,3 +358,79 @@ func TestEnsureGatewayForExplicitByokModelWorksInSubscriptionMode(t *testing.T) 
 		t.Fatalf("explicit BYOK in subscription mode must not hijack settings.json default: %+v", settings)
 	}
 }
+
+func TestEnsureGatewayBackfillsLegacyPrivateByokThinkingControl(t *testing.T) {
+	propsCalls := 0
+	var seenAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/props" {
+			propsCalls++
+			seenAuth = r.Header.Get("Authorization")
+			_, _ = io.WriteString(w, `{"chat_template":"{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	stateDir := t.TempDir()
+	creds := ByokCredentials{
+		Schema:        byokCredentialsSchema,
+		Protocol:      "openai-chat",
+		BaseURL:       upstream.URL,
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		APIKey:        "sk-llama-local",
+		ModelID:       "inkling-2-mini",
+		ContextWindow: 65536,
+		KeySaved:      true,
+	}
+	if err := SaveByokCredentials(stateDir, creds); err != nil {
+		t.Fatal(err)
+	}
+	piDir := ManagedPiDir(stateDir)
+	writeModelSourceJSON(t, stateDir, map[string]any{
+		"schema":        modelSourceSchema,
+		"mode":          "byok",
+		"runtime":       "pi",
+		"runtime_model": "localmodels-byok/inkling-2-mini",
+		"model_label":   "inkling-2-mini",
+		"gateway_url":   nil,
+		"environment":   map[string]string{"PI_CODING_AGENT_DIR": piDir},
+	})
+	// Write a pre-upgrade models.json lacking thinkingLevelMap.off="none".
+	if _, _, err := WriteByokPiProfile(stateDir, creds, upstream.URL+"/v1", "openai-completions"); err != nil {
+		t.Fatal(err)
+	}
+
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
+	defer ms.Close()
+
+	if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
+		t.Fatalf("first EnsureGateway: %v", err)
+	}
+	if propsCalls != 1 || seenAuth != "Bearer sk-llama-local" {
+		t.Fatalf("/props calls=%d auth=%q, want 1 and Bearer sk-llama-local", propsCalls, seenAuth)
+	}
+	loaded, err := LoadByokCredentials(stateDir)
+	if err != nil {
+		t.Fatalf("LoadByokCredentials: %v", err)
+	}
+	if loaded.ThinkingControl != piThinkingControlReasoningEffortNone {
+		t.Fatalf("saved ThinkingControl = %q, want %q", loaded.ThinkingControl, piThinkingControlReasoningEffortNone)
+	}
+	model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+	levelMap, _ := model["thinkingLevelMap"].(map[string]any)
+	if got, _ := levelMap["off"].(string); got != "none" {
+		t.Fatalf("rewritten models.json thinkingLevelMap.off = %#v, want \"none\"", levelMap["off"])
+	}
+
+	// Second call must take the zero-network fast path.
+	if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
+		t.Fatalf("second EnsureGateway: %v", err)
+	}
+	if propsCalls != 1 {
+		t.Fatalf("/props calls after second EnsureGateway = %d, want 1", propsCalls)
+	}
+}

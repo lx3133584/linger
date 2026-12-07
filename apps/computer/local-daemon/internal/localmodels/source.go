@@ -793,22 +793,23 @@ type RuntimeModelOption struct {
 // (subscription runtimes, direct-Pi BYOK, or direct-Pi local models) without
 // Bifrost or Python for subscription and BYOK flows.
 type ModelSource struct {
-	stateDir           string
-	toolHandle         *ToolHandle
-	library            *Library
-	librarySnapshot    func() *wire.LocalModelsSnapshot
-	environment        map[string]string
-	jobDirectory       string
-	httpClient         *http.Client
-	oneShot            bool
-	statusTimeout      time.Duration
-	testTimeout        time.Duration
-	applyTimeout       time.Duration
-	onApplied          func(context.Context) map[string][]RuntimeModelOption
-	mu                 sync.Mutex
-	settingsSyncMu     sync.RWMutex
-	settingsSyncMissed atomic.Bool
-	byokProxy          *byokPathProxy
+	stateDir              string
+	toolHandle            *ToolHandle
+	library               *Library
+	librarySnapshot       func() *wire.LocalModelsSnapshot
+	environment           map[string]string
+	jobDirectory          string
+	httpClient            *http.Client
+	oneShot               bool
+	statusTimeout         time.Duration
+	testTimeout           time.Duration
+	applyTimeout          time.Duration
+	onApplied             func(context.Context) map[string][]RuntimeModelOption
+	mu                    sync.Mutex
+	byokThinkingProbedKey string
+	settingsSyncMu        sync.RWMutex
+	settingsSyncMissed    atomic.Bool
+	byokProxy             *byokPathProxy
 	// waiting, when set, runs once a Run has noted when it started waiting
 	// for mu, so a test can release the lock after every Run waits on it.
 	waiting func()
@@ -1226,6 +1227,7 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 		return wire.ModelSourceStatus{}, err
 	}
 	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+		m.byokThinkingProbedKey = ""
 		if err := SaveByokCredentials(m.stateDir, creds); err != nil {
 			return wire.ModelSourceStatus{}, err
 		}

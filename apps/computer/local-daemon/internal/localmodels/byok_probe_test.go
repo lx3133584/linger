@@ -775,3 +775,112 @@ func TestByokPathProxyGuardsHostOriginMethodAndUpstreamRedirects(t *testing.T) {
 		t.Fatalf("upstream 3xx status = %d, want 502", respRedirect.StatusCode)
 	}
 }
+
+func TestProbeByokUpstreamDetectsLlamaThinkingControl(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		protocol       string
+		endpoint       string
+		propsStatus    int
+		propsBody      string
+		wantControl    string
+		wantPropsCalls int
+	}{
+		{
+			name:           "reasoning_effort template maps to reasoning_effort_none",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusOK,
+			propsBody:      `{"chat_template":"{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"}`,
+			wantControl:    piThinkingControlReasoningEffortNone,
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "enable_thinking template maps to qwen_chat_template",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusOK,
+			propsBody:      `{"chat_template":"{%- if enable_thinking is defined and enable_thinking is false -%}"}`,
+			wantControl:    piThinkingControlQwenChatTemplate,
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "non-llama 404 props maps to none",
+			protocol:       "openai-chat",
+			endpoint:       "/chat/completions",
+			propsStatus:    http.StatusNotFound,
+			propsBody:      `{"error":"not found"}`,
+			wantControl:    piThinkingControlNone,
+			wantPropsCalls: 1,
+		},
+		{
+			name:           "openai-responses skips /props probe",
+			protocol:       "openai-responses",
+			endpoint:       "/responses",
+			propsStatus:    http.StatusOK,
+			propsBody:      `{"chat_template":"{%- set eff = reasoning_effort -%}"}`,
+			wantControl:    "",
+			wantPropsCalls: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			propsCalls := 0
+			var seenPropsAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/v1/chat/completions":
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+				case "/v1/responses":
+					_, _ = io.WriteString(w, `{"output":[{"type":"message"}]}`)
+				case "/v1/models":
+					_, _ = io.WriteString(w, `{"data":[{"id":"demo-model","context_length":65536}]}`)
+				case "/props":
+					propsCalls++
+					seenPropsAuth = r.Header.Get("Authorization")
+					w.WriteHeader(tc.propsStatus)
+					_, _ = io.WriteString(w, tc.propsBody)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			stateDir := t.TempDir()
+			ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+				BaseURL:  srv.URL,
+				Path:     "/v1",
+				Endpoint: tc.endpoint,
+				Protocol: tc.protocol,
+				APIKey:   "sk-llama",
+				ModelID:  "demo-model",
+			}, true, true)
+			if err != nil {
+				t.Fatalf("ResolveByokEndpoint: %v", err)
+			}
+			creds, err := ProbeByokUpstream(t.Context(), srv.Client(), ep)
+			if err != nil {
+				t.Fatalf("ProbeByokUpstream: %v", err)
+			}
+			if creds.ThinkingControl != tc.wantControl {
+				t.Fatalf("ThinkingControl = %q, want %q", creds.ThinkingControl, tc.wantControl)
+			}
+			if propsCalls != tc.wantPropsCalls {
+				t.Fatalf("/props calls = %d, want %d", propsCalls, tc.wantPropsCalls)
+			}
+			if tc.wantPropsCalls > 0 && seenPropsAuth != "Bearer sk-llama" {
+				t.Fatalf("/props Authorization = %q, want Bearer sk-llama", seenPropsAuth)
+			}
+			if err := SaveByokCredentials(stateDir, creds); err != nil {
+				t.Fatalf("SaveByokCredentials: %v", err)
+			}
+			loaded, err := LoadByokCredentials(stateDir)
+			if err != nil {
+				t.Fatalf("LoadByokCredentials: %v", err)
+			}
+			if loaded.ThinkingControl != tc.wantControl {
+				t.Fatalf("loaded ThinkingControl = %q, want %q", loaded.ThinkingControl, tc.wantControl)
+			}
+		})
+	}
+}

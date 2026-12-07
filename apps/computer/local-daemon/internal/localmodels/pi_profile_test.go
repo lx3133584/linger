@@ -1176,3 +1176,140 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 		t.Fatalf("Refresh restored stopped specs after StopAll: %+v", gotSpecs)
 	}
 }
+
+func TestWriteByokPiProfileThinkingControl(t *testing.T) {
+	t.Run("reasoning_effort_none sets thinkingLevelMap.off without extra compat", func(t *testing.T) {
+		stateDir := t.TempDir()
+		creds := ByokCredentials{
+			Protocol:        "openai-chat",
+			BaseURL:         "http://192.168.10.118:18100",
+			Path:            "/v1",
+			Endpoint:        "/chat/completions",
+			APIKey:          "sk-local",
+			ModelID:         "inkling-2-mini",
+			ContextWindow:   65536,
+			ThinkingControl: piThinkingControlReasoningEffortNone,
+		}
+		piDir, _, err := WriteByokPiProfile(stateDir, creds, "http://192.168.10.118:18100/v1", "openai-completions")
+		if err != nil {
+			t.Fatalf("WriteByokPiProfile: %v", err)
+		}
+		model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+		assertRawCompatSupportsDeveloperRole(t, model, true, false)
+		levelMap, ok := model["thinkingLevelMap"].(map[string]any)
+		if !ok {
+			t.Fatalf("thinkingLevelMap = %#v, want object", model["thinkingLevelMap"])
+		}
+		if got, ok := levelMap["off"].(string); !ok || got != "none" {
+			t.Fatalf("thinkingLevelMap.off = %#v, want \"none\"", levelMap["off"])
+		}
+		if got, ok := levelMap["high"].(string); !ok || got != "high" {
+			t.Fatalf("thinkingLevelMap.high = %#v, want \"high\"", levelMap["high"])
+		}
+		if !managedPiMatchesByok(stateDir, creds, "http://192.168.10.118:18100/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok = false after WriteByokPiProfile, want true")
+		}
+		// Missing thinking_control on disk must not match once off="none" is expected.
+		staleCreds := creds
+		staleCreds.ThinkingControl = piThinkingControlNone
+		if managedPiMatchesByok(stateDir, staleCreds, "http://192.168.10.118:18100/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok = true when ThinkingControl differs, want false")
+		}
+	})
+
+	t.Run("qwen_chat_template sets compat.thinkingFormat and disables supportsReasoningEffort", func(t *testing.T) {
+		stateDir := t.TempDir()
+		creds := ByokCredentials{
+			Protocol:        "openai-chat",
+			BaseURL:         "http://192.168.10.118:18101",
+			Path:            "/v1",
+			Endpoint:        "/chat/completions",
+			APIKey:          "sk-local",
+			ModelID:         "qwen3-8b",
+			ContextWindow:   65536,
+			ThinkingControl: piThinkingControlQwenChatTemplate,
+		}
+		piDir, _, err := WriteByokPiProfile(stateDir, creds, "http://192.168.10.118:18101/v1", "openai-completions")
+		if err != nil {
+			t.Fatalf("WriteByokPiProfile: %v", err)
+		}
+		model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+		compatMap, ok := model["compat"].(map[string]any)
+		if !ok {
+			t.Fatalf("compat = %#v, want object", model["compat"])
+		}
+		if got, _ := compatMap["supportsDeveloperRole"].(bool); got {
+			t.Fatalf("compat.supportsDeveloperRole = %#v, want false", compatMap["supportsDeveloperRole"])
+		}
+		if got, ok := compatMap["supportsReasoningEffort"].(bool); !ok || got {
+			t.Fatalf("compat.supportsReasoningEffort = %#v, want false", compatMap["supportsReasoningEffort"])
+		}
+		if got, _ := compatMap["thinkingFormat"].(string); got != "qwen-chat-template" {
+			t.Fatalf("compat.thinkingFormat = %#v, want qwen-chat-template", compatMap["thinkingFormat"])
+		}
+		levelMap, _ := model["thinkingLevelMap"].(map[string]any)
+		if _, hasOff := levelMap["off"]; hasOff {
+			t.Fatalf("thinkingLevelMap.off = %#v, want omitted for qwen-chat-template", levelMap["off"])
+		}
+		if !managedPiMatchesByok(stateDir, creds, "http://192.168.10.118:18101/v1", "openai-completions") {
+			t.Fatal("managedPiMatchesByok = false after WriteByokPiProfile, want true")
+		}
+	})
+}
+
+func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
+	stateDir := t.TempDir()
+	spec := DirectPiModelSpec{
+		Provider:        "localmodels-lib-inkling",
+		Model:           "inkling-2-mini",
+		PiModel:         "localmodels-lib-inkling/inkling-2-mini",
+		Name:            "Inkling 2 Mini",
+		API:             "openai-completions",
+		BaseURL:         "http://127.0.0.1:18080/v1",
+		ContextTokens:   65536,
+		Efforts:         []string{"low", "medium", "high"},
+		ThinkingControl: piThinkingControlReasoningEffortNone,
+	}
+	piDir, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, "")
+	if err != nil {
+		t.Fatalf("SyncLocalPiProfile: %v", err)
+	}
+	model := readRawPiModelJSON(t, piDir, spec.Provider)
+	levelMap, _ := model["thinkingLevelMap"].(map[string]any)
+	if got, _ := levelMap["off"].(string); got != "none" {
+		t.Fatalf("thinkingLevelMap.off = %#v, want \"none\"", levelMap["off"])
+	}
+	if !managedPiMatchesLocalSpec(stateDir, spec) {
+		t.Fatal("managedPiMatchesLocalSpec = false after SyncLocalPiProfile, want true")
+	}
+
+	// Re-syncing with unknown ThinkingControl ("") preserves the detected setting.
+	unknownSpec := spec
+	unknownSpec.ThinkingControl = ""
+	if !managedPiMatchesLocalSpec(stateDir, unknownSpec) {
+		t.Fatal("managedPiMatchesLocalSpec = false for unknown ThinkingControl matching existing off=\"none\", want true")
+	}
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{unknownSpec}, ""); err != nil {
+		t.Fatalf("SyncLocalPiProfile(unknown): %v", err)
+	}
+	model = readRawPiModelJSON(t, piDir, spec.Provider)
+	levelMap, _ = model["thinkingLevelMap"].(map[string]any)
+	if got, _ := levelMap["off"].(string); got != "none" {
+		t.Fatalf("thinkingLevelMap.off lost on empty ThinkingControl resync: %#v", levelMap["off"])
+	}
+
+	// Explicitly setting ThinkingControl="none" clears off="none".
+	noneSpec := spec
+	noneSpec.ThinkingControl = piThinkingControlNone
+	if managedPiMatchesLocalSpec(stateDir, noneSpec) {
+		t.Fatal("managedPiMatchesLocalSpec = true when explicit ThinkingControl=none differs from off=\"none\", want false")
+	}
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{noneSpec}, ""); err != nil {
+		t.Fatalf("SyncLocalPiProfile(none): %v", err)
+	}
+	model = readRawPiModelJSON(t, piDir, spec.Provider)
+	levelMap, _ = model["thinkingLevelMap"].(map[string]any)
+	if _, hasOff := levelMap["off"]; hasOff {
+		t.Fatalf("thinkingLevelMap.off = %#v, want cleared after explicit ThinkingControl=none", levelMap["off"])
+	}
+}

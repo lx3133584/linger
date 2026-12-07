@@ -532,7 +532,12 @@ before a Run, the downloaded model that Run's Agent names.
   setting `headers: {"Connection": "close"}`, setting
   `compat: {"supportsDeveloperRole": false}` on non-OpenAI/non-OpenRouter
   `openai-completions` models (both local and BYOK) so Pi sends `role: "system"`
-  instead of `role: "developer"`, and escaping any API key literal
+  instead of `role: "developer"`, detecting llama.cpp-compatible `/props`
+  `chat_template` thinking controls off the hot path (`reasoning_effort` ->
+  `thinkingLevelMap.off = "none"`, `enable_thinking` ->
+  `compat: {"thinkingFormat": "qwen-chat-template", "supportsReasoningEffort": false}`)
+  so `--thinking off` disables reasoning tokens on self-hosted/local llama-server
+  models, and escaping any API key literal
   (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or
   env vars. Each model's `pi_model`
   (`localmodels-lib-<slug>/<model_id>`) is passed through as `localmodels`
@@ -606,7 +611,9 @@ records cleanly identify loaded models (or prove none are loaded).
   proxy so BYOK and local models coexist inside Pi. On startup,
   `ReconcileOnStartup` scrubs legacy Bifrost `CODEX_HOME`/`CLAUDE_CONFIG_DIR`
   and gateway fields from `model-source.json` in both BYOK and local modes,
-  migrates Pi to `<state>/pi-home/.pi/agent`, and starts the custom-path proxy
+  migrates Pi to `<state>/pi-home/.pi/agent`, performs a one-time `/props`
+  thinking-control backfill for legacy private `openai-chat` `byok.json` files
+  missing `thinking_control`, and starts the custom-path proxy
   if the saved BYOK endpoint requires path rewriting.
 - **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
   `<state>/pi-home/.pi/agent` synchronized directly from `localmodels

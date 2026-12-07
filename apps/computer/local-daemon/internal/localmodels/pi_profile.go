@@ -68,17 +68,18 @@ var (
 // emits so the Daemon can maintain pi-home/.pi/agent/models.json without
 // Bifrost or localmodels mutating Pi profiles.
 type DirectPiModelSpec struct {
-	Provider      string   `json:"provider"`
-	Model         string   `json:"model"`
-	PiModel       string   `json:"pi_model"`
-	Name          string   `json:"name"`
-	API           string   `json:"api"`
-	BaseURL       string   `json:"base_url"`
-	ContextTokens uint64   `json:"context_tokens"`
-	Vision        bool     `json:"vision"`
-	Efforts       []string `json:"efforts"`
-	DefaultEffort string   `json:"default_effort"`
-	APIKeyFile    string   `json:"api_key_file"`
+	Provider        string   `json:"provider"`
+	Model           string   `json:"model"`
+	PiModel         string   `json:"pi_model"`
+	Name            string   `json:"name"`
+	API             string   `json:"api"`
+	BaseURL         string   `json:"base_url"`
+	ContextTokens   uint64   `json:"context_tokens"`
+	Vision          bool     `json:"vision"`
+	Efforts         []string `json:"efforts"`
+	DefaultEffort   string   `json:"default_effort"`
+	APIKeyFile      string   `json:"api_key_file"`
+	ThinkingControl string   `json:"thinking_control,omitempty"`
 }
 
 // ManagedPiDir returns the unified isolated Pi agent configuration directory
@@ -125,21 +126,47 @@ type piModelEntry struct {
 }
 
 type piModelCompat struct {
-	SupportsDeveloperRole *bool `json:"supportsDeveloperRole,omitempty"`
+	SupportsDeveloperRole   *bool  `json:"supportsDeveloperRole,omitempty"`
+	SupportsReasoningEffort *bool  `json:"supportsReasoningEffort,omitempty"`
+	ThinkingFormat          string `json:"thinkingFormat,omitempty"`
 }
 
 // piModelCompatForEndpoint returns Pi's model-level compat override for an
-// endpoint. Pi's openai-completions adapter defaults supportsDeveloperRole to
-// true for unrecognized hosts, causing third-party OpenAI-compatible providers
-// and local inference servers to reject reasoning models with HTTP 400 when Pi
-// sends role "developer". Official OpenAI and OpenRouter keep Pi's built-in
-// detection; non-openai-completions APIs omit compat.
+// endpoint without llama.cpp thinking-format overrides.
 func piModelCompatForEndpoint(piAPI, baseURL string) *piModelCompat {
-	if piAPI != "openai-completions" || piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
+	return piModelCompatForEndpointWithThinking(piAPI, baseURL, "")
+}
+
+// piModelCompatForEndpointWithThinking returns Pi's model-level compat override
+// for an endpoint. Pi's openai-completions adapter defaults
+// supportsDeveloperRole to true for unrecognized hosts, causing third-party
+// OpenAI-compatible providers and local inference servers to reject reasoning
+// models with HTTP 400 when Pi sends role "developer". Official OpenAI and
+// OpenRouter keep Pi's built-in detection; non-openai-completions APIs omit
+// compat. When thinkingControl indicates a llama.cpp enable_thinking template,
+// compat also enables Pi's qwen-chat-template thinkingFormat so --thinking off
+// disables thinking via chat_template_kwargs.
+func piModelCompatForEndpointWithThinking(piAPI, baseURL, thinkingControl string) *piModelCompat {
+	if piAPI != "openai-completions" {
 		return nil
 	}
-	supportsDeveloperRole := false
-	return &piModelCompat{SupportsDeveloperRole: &supportsDeveloperRole}
+	var compat piModelCompat
+	hasOverride := false
+	if !piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
+		supportsDeveloperRole := false
+		compat.SupportsDeveloperRole = &supportsDeveloperRole
+		hasOverride = true
+	}
+	if normalizePiThinkingControl(thinkingControl) == piThinkingControlQwenChatTemplate {
+		supportsReasoningEffort := false
+		compat.SupportsReasoningEffort = &supportsReasoningEffort
+		compat.ThinkingFormat = "qwen-chat-template"
+		hasOverride = true
+	}
+	if !hasOverride {
+		return nil
+	}
+	return &compat
 }
 
 func piHostUsesBuiltinDeveloperRoleCompat(rawBaseURL string) bool {
@@ -151,14 +178,20 @@ func piHostUsesBuiltinDeveloperRoleCompat(rawBaseURL string) bool {
 	return host == "api.openai.com" || host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai")
 }
 
+func sameOptionalBool(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func samePiModelCompat(a, b *piModelCompat) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if a.SupportsDeveloperRole == nil || b.SupportsDeveloperRole == nil {
-		return a.SupportsDeveloperRole == b.SupportsDeveloperRole
-	}
-	return *a.SupportsDeveloperRole == *b.SupportsDeveloperRole
+	return sameOptionalBool(a.SupportsDeveloperRole, b.SupportsDeveloperRole) &&
+		sameOptionalBool(a.SupportsReasoningEffort, b.SupportsReasoningEffort) &&
+		a.ThinkingFormat == b.ThinkingFormat
 }
 
 type piModelCost struct {
@@ -355,6 +388,10 @@ func isManagedLocalPiProvider(id string) bool {
 }
 
 func piThinkingLevelMap(efforts []string) map[string]*string {
+	return piThinkingLevelMapForControl(efforts, "")
+}
+
+func piThinkingLevelMapForControl(efforts []string, thinkingControl string) map[string]*string {
 	normalized := make([]string, 0, len(efforts))
 	hasNone := false
 	for _, raw := range efforts {
@@ -369,7 +406,8 @@ func piThinkingLevelMap(efforts []string) map[string]*string {
 		normalized = append(normalized, effort)
 	}
 	result := make(map[string]*string, len(piThinkingLevels)+1)
-	if hasNone {
+	control := normalizePiThinkingControl(thinkingControl)
+	if control != piThinkingControlQwenChatTemplate && (hasNone || control == piThinkingControlReasoningEffortNone) {
 		// Emit an explicit wire value for Pi's "off" level so models whose
 		// templates treat an omitted reasoning_effort as "high" receive
 		// top-level reasoning_effort="none" instead of omitting the field.
@@ -404,6 +442,24 @@ func thinkingLevelMapsEqual(a, b map[string]*string) bool {
 		}
 	}
 	return true
+}
+
+func inferExistingPiThinkingControl(entry piProviderEntry, baseURL, api, modelID string) string {
+	if entry.BaseURL != baseURL || entry.API != api {
+		return ""
+	}
+	for _, model := range entry.Models {
+		if model.ID != modelID {
+			continue
+		}
+		if model.Compat != nil && model.Compat.ThinkingFormat == "qwen-chat-template" {
+			return piThinkingControlQwenChatTemplate
+		}
+		if off, ok := model.ThinkingLevelMap["off"]; ok && off != nil && *off == "none" {
+			return piThinkingControlReasoningEffortNone
+		}
+	}
+	return ""
 }
 
 // acquirePiFileLock coordinates cross-process writes to models.json and
@@ -829,6 +885,10 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 		contextWindow = defaultByokContextWindow
 	}
 	efforts := []string{"low", "medium", "high"}
+	thinkingControl := ""
+	if piAPI == "openai-completions" {
+		thinkingControl = normalizePiThinkingControl(creds.ThinkingControl)
+	}
 	return piProviderEntry{
 		BaseURL: piBaseURL,
 		API:     piAPI,
@@ -838,11 +898,11 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 				ID:               creds.ModelID,
 				Name:             creds.ModelID,
 				Reasoning:        true,
-				ThinkingLevelMap: piThinkingLevelMap(efforts),
+				ThinkingLevelMap: piThinkingLevelMapForControl(efforts, thinkingControl),
 				Input:            []string{"text", "image"},
 				ContextWindow:    contextWindow,
 				MaxTokens:        byokPiMaxTokens(contextWindow),
-				Compat:           piModelCompatForEndpoint(piAPI, piBaseURL),
+				Compat:           piModelCompatForEndpointWithThinking(piAPI, piBaseURL, thinkingControl),
 			},
 		},
 	}
@@ -1059,6 +1119,15 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 			displayName = spec.Model
 		}
 		baseURL := strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/")
+		thinkingControl := ""
+		if api == "openai-completions" && len(spec.Efforts) > 0 {
+			thinkingControl = normalizePiThinkingControl(spec.ThinkingControl)
+			if thinkingControl == "" {
+				if existing, ok := existingProviders[spec.Provider]; ok {
+					thinkingControl = inferExistingPiThinkingControl(existing, baseURL, api, spec.Model)
+				}
+			}
+		}
 		entry := piProviderEntry{
 			BaseURL: baseURL,
 			API:     api,
@@ -1071,11 +1140,11 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 					ID:               spec.Model,
 					Name:             displayName,
 					Reasoning:        len(spec.Efforts) > 0,
-					ThinkingLevelMap: piThinkingLevelMap(spec.Efforts),
+					ThinkingLevelMap: piThinkingLevelMapForControl(spec.Efforts, thinkingControl),
 					Input:            input,
 					ContextWindow:    contextWindow,
 					MaxTokens:        resolveManagedPiMaxTokens(contextWindow, findExistingPiModel(existingProviders[spec.Provider], spec.Model)),
-					Compat:           piModelCompatForEndpoint(api, baseURL),
+					Compat:           piModelCompatForEndpointWithThinking(api, baseURL, thinkingControl),
 				},
 			},
 		}
@@ -1283,7 +1352,8 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 	return entry.Models[0].ID == expected.Models[0].ID &&
 		entry.Models[0].ContextWindow == expected.Models[0].ContextWindow &&
 		entry.Models[0].MaxTokens == expectedMaxTokens &&
-		samePiModelCompat(entry.Models[0].Compat, expected.Models[0].Compat)
+		samePiModelCompat(entry.Models[0].Compat, expected.Models[0].Compat) &&
+		thinkingLevelMapsEqual(entry.Models[0].ThinkingLevelMap, expected.Models[0].ThinkingLevelMap)
 }
 
 // specsFromSnapshot extracts DirectPiModelSpecs from parsed status specs or

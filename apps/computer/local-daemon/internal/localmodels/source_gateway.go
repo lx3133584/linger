@@ -113,18 +113,24 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 	piBaseURL, piAPI, direct := DirectPiByokTarget(*creds)
 	expectedModel := byokPiProviderID + "/" + creds.ModelID
 	piDir := ManagedPiDir(m.stateDir)
-	if isByokMode {
-		if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
-			overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&
-			managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+	needsThinkingBackfill := m.needsByokThinkingBackfill(*creds)
+	if !needsThinkingBackfill {
+		if isByokMode {
+			if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
+				overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&
+				managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+				return nil
+			}
+		} else if direct && managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
 			return nil
 		}
-	} else if direct && managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
-		return nil
 	}
 
 	if m.waiting != nil {
 		m.waiting()
+	}
+	if needsThinkingBackfill {
+		m.backfillByokThinkingControl(ctx, *creds)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -193,6 +199,60 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 		slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
 	}
 	return nil
+}
+
+func byokThinkingProbeKey(creds ByokCredentials) string {
+	return creds.BaseURL + creds.Path + "|" + creds.ModelID
+}
+
+func (m *ModelSource) needsByokThinkingBackfill(creds ByokCredentials) bool {
+	if creds.Protocol != "openai-chat" || creds.ThinkingControl != "" {
+		return false
+	}
+	_, private, err := ValidateByokURL(creds.BaseURL)
+	if err != nil || !private {
+		return false
+	}
+	m.mu.Lock()
+	alreadyProbed := m.byokThinkingProbedKey == byokThinkingProbeKey(creds)
+	m.mu.Unlock()
+	return !alreadyProbed
+}
+
+// backfillByokThinkingControl performs a one-time-per-endpoint /props probe for
+// legacy private BYOK credentials saved before thinking_control existed,
+// persisting the detected mode to byok.json so future runs stay off-network.
+func (m *ModelSource) backfillByokThinkingControl(ctx context.Context, snapshot ByokCredentials) {
+	probeKey := byokThinkingProbeKey(snapshot)
+	m.mu.Lock()
+	if m.byokThinkingProbedKey == probeKey {
+		m.mu.Unlock()
+		return
+	}
+	m.byokThinkingProbedKey = probeKey
+	m.mu.Unlock()
+
+	detected := probeLlamaThinkingControl(ctx, m.httpClient, snapshot.BaseURL+snapshot.Path, snapshot.APIKey, true)
+	if detected == "" {
+		if ctx.Err() != nil {
+			m.mu.Lock()
+			if m.byokThinkingProbedKey == probeKey {
+				m.byokThinkingProbedKey = ""
+			}
+			m.mu.Unlock()
+		}
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, err := LoadByokCredentials(m.stateDir)
+	if err != nil || current == nil || current.ThinkingControl != "" || byokThinkingProbeKey(*current) != probeKey {
+		return
+	}
+	current.ThinkingControl = detected
+	if err := SaveByokCredentials(m.stateDir, *current); err != nil {
+		slog.Warn("local_models.byok_thinking_control_save_failed", "error", err)
+	}
 }
 
 func gatewayAnswers(ctx context.Context, healthURL string) bool {

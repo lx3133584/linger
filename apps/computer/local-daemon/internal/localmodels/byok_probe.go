@@ -40,6 +40,15 @@ const (
 	maxByokListedModels      = 1000
 	byokAnthropicAPIVersion  = "2023-06-01"
 	byokUserAgent            = "linger-computer-daemon"
+
+	// Pi thinking-control modes detected from llama.cpp-compatible /props
+	// chat_template metadata for OpenAI-compatible Chat Completions endpoints.
+	piThinkingControlReasoningEffortNone = "reasoning_effort_none"
+	piThinkingControlQwenChatTemplate    = "qwen_chat_template"
+	piThinkingControlNone                = "none"
+
+	byokLlamaPropsTimeout  = 1500 * time.Millisecond
+	localLlamaPropsTimeout = 300 * time.Millisecond
 )
 
 var (
@@ -61,15 +70,16 @@ var (
 // ByokCredentials holds validated BYOK endpoint settings persisted in
 // <state_dir>/byok.json with owner-only permissions.
 type ByokCredentials struct {
-	Schema        string `json:"schema"`
-	Protocol      string `json:"protocol"`
-	BaseURL       string `json:"base_url"`
-	Path          string `json:"path"`
-	Endpoint      string `json:"endpoint"`
-	APIKey        string `json:"api_key"`
-	ModelID       string `json:"model_id"`
-	ContextWindow uint64 `json:"context_window"`
-	KeySaved      bool   `json:"key_saved"`
+	Schema          string `json:"schema"`
+	Protocol        string `json:"protocol"`
+	BaseURL         string `json:"base_url"`
+	Path            string `json:"path"`
+	Endpoint        string `json:"endpoint"`
+	APIKey          string `json:"api_key"`
+	ModelID         string `json:"model_id"`
+	ContextWindow   uint64 `json:"context_window"`
+	ThinkingControl string `json:"thinking_control,omitempty"`
+	KeySaved        bool   `json:"key_saved"`
 }
 
 // ByokEndpoint is a validated BYOK target ready for probing, model listing, or
@@ -181,6 +191,85 @@ func validateByokURLPath(raw, label string) (string, error) {
 	return raw, nil
 }
 
+func normalizePiThinkingControl(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case piThinkingControlReasoningEffortNone:
+		return piThinkingControlReasoningEffortNone
+	case piThinkingControlQwenChatTemplate:
+		return piThinkingControlQwenChatTemplate
+	case piThinkingControlNone:
+		return piThinkingControlNone
+	default:
+		return ""
+	}
+}
+
+func llamaPropsURL(rawBaseURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawBaseURL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	p := strings.TrimRight(parsed.Path, "/")
+	if strings.HasSuffix(p, "/v1") {
+		p = strings.TrimSuffix(p, "/v1")
+	}
+	parsed.Path = p + "/props"
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
+func classifyLlamaPropsThinkingControl(doc map[string]any) string {
+	if doc == nil {
+		return ""
+	}
+	template, _ := doc["chat_template"].(string)
+	if template == "" {
+		return ""
+	}
+	if strings.Contains(template, "reasoning_effort") {
+		return piThinkingControlReasoningEffortNone
+	}
+	if strings.Contains(template, "enable_thinking") {
+		return piThinkingControlQwenChatTemplate
+	}
+	return ""
+}
+
+// probeLlamaThinkingControl performs a best-effort GET against a
+// llama.cpp-compatible /props endpoint to detect how Pi's openai-completions
+// adapter should disable thinking when requested. Non-transient HTTP responses
+// without a matching chat_template return piThinkingControlNone; transient
+// network or timeout errors return "" so callers do not cache a negative result.
+func probeLlamaThinkingControl(ctx context.Context, client *http.Client, baseURL, apiKey string, private bool) string {
+	if piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
+		return piThinkingControlNone
+	}
+	propsURL := llamaPropsURL(baseURL)
+	if propsURL == "" {
+		return ""
+	}
+	probeCtx := ctx
+	var cancel context.CancelFunc
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > byokLlamaPropsTimeout {
+		probeCtx, cancel = context.WithTimeout(ctx, byokLlamaPropsTimeout)
+		defer cancel()
+	}
+	doc, err := callByokJSON(probeCtx, client, http.MethodGet, propsURL, "openai-chat", apiKey, private, nil)
+	if err != nil {
+		var sourceErr *ModelSourceError
+		if errors.As(err, &sourceErr) && !sourceErr.Retryable {
+			return piThinkingControlNone
+		}
+		return ""
+	}
+	if detected := classifyLlamaPropsThinkingControl(doc); detected != "" {
+		return detected
+	}
+	return piThinkingControlNone
+}
+
 func validByokProtocol(protocol string) bool {
 	_, ok := byokProtocolEndpoints[protocol]
 	return ok
@@ -233,15 +322,16 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials could not be read."}
 	}
 	var doc struct {
-		Schema        string `json:"schema"`
-		Protocol      string `json:"protocol"`
-		BaseURL       string `json:"base_url"`
-		UpstreamURL   string `json:"upstream_url"`
-		Path          string `json:"path"`
-		Endpoint      string `json:"endpoint"`
-		APIKey        string `json:"api_key"`
-		ModelID       string `json:"model_id"`
-		ContextWindow uint64 `json:"context_window"`
+		Schema          string `json:"schema"`
+		Protocol        string `json:"protocol"`
+		BaseURL         string `json:"base_url"`
+		UpstreamURL     string `json:"upstream_url"`
+		Path            string `json:"path"`
+		Endpoint        string `json:"endpoint"`
+		APIKey          string `json:"api_key"`
+		ModelID         string `json:"model_id"`
+		ContextWindow   uint64 `json:"context_window"`
+		ThinkingControl string `json:"thinking_control"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
@@ -278,15 +368,16 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		window = defaultByokContextWindow
 	}
 	creds := &ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      doc.Protocol,
-		BaseURL:       baseURL,
-		Path:          urlPath,
-		Endpoint:      endpoint,
-		APIKey:        doc.APIKey,
-		ModelID:       modelID,
-		ContextWindow: window,
-		KeySaved:      doc.APIKey != "",
+		Schema:          byokCredentialsSchema,
+		Protocol:        doc.Protocol,
+		BaseURL:         baseURL,
+		Path:            urlPath,
+		Endpoint:        endpoint,
+		APIKey:          doc.APIKey,
+		ModelID:         modelID,
+		ContextWindow:   window,
+		ThinkingControl: normalizePiThinkingControl(doc.ThinkingControl),
+		KeySaved:        doc.APIKey != "",
 	}
 	if converted {
 		_ = SaveByokCredentials(stateDir, *creds)
@@ -695,16 +786,33 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		}
 	}
 
+	thinkingControl := ""
+	if endpoint.Protocol == "openai-chat" {
+		propsBudget := byokLlamaPropsTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining < propsBudget {
+				propsBudget = remaining
+			}
+		}
+		if propsBudget > 0 {
+			propsCtx, cancel := context.WithTimeout(ctx, propsBudget)
+			thinkingControl = probeLlamaThinkingControl(propsCtx, client, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private)
+			cancel()
+		}
+	}
+
 	return ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      endpoint.Protocol,
-		BaseURL:       endpoint.BaseURL,
-		Path:          endpoint.Path,
-		Endpoint:      endpoint.Endpoint,
-		APIKey:        endpoint.APIKey,
-		ModelID:       endpoint.ModelID,
-		ContextWindow: window,
-		KeySaved:      endpoint.APIKey != "",
+		Schema:          byokCredentialsSchema,
+		Protocol:        endpoint.Protocol,
+		BaseURL:         endpoint.BaseURL,
+		Path:            endpoint.Path,
+		Endpoint:        endpoint.Endpoint,
+		APIKey:          endpoint.APIKey,
+		ModelID:         endpoint.ModelID,
+		ContextWindow:   window,
+		ThinkingControl: thinkingControl,
+		KeySaved:        endpoint.APIKey != "",
 	}, nil
 }
 
