@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/acpharness"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/assignment"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -98,6 +99,33 @@ func TestConnectionHelloStripsAcpUntilWelcomeAdvertisesSupport(t *testing.T) {
 	}
 	if !publishedAcp {
 		t.Fatalf("expected EventRuntimeDiagnostics to include acp after welcome, got %+v", events)
+	}
+
+	// Once an ACP AgentRunner is assigned on this Computer, reconnect hello preserves
+	// acp runtimes, diagnostics, and registrations so Agent Service never drops it.
+	if _, err := d.assignments.Apply(context.Background(), assignment.Command{
+		Type:               "agent_runner.ensure",
+		CommandID:          "cmd-ensure-acp",
+		RunnerID:           "computer-1",
+		TenantID:           "tenant-1",
+		AgentID:            "agent-acp-1",
+		RegistrationID:     "reg-acp-1",
+		WorkspaceGrantID:   "grant-1",
+		AssignmentRevision: 1,
+		RunnerRevision:     3,
+		Runtime:            json.RawMessage(`{"type":"acp","model":"dsh/deepseek-flash"}`),
+	}, 0); err != nil {
+		t.Fatalf("assignments.Apply: %v", err)
+	}
+	reconnectHello, _, err := d.connectionHello(context.Background(), device)
+	if err != nil {
+		t.Fatalf("connectionHello on reconnect: %v", err)
+	}
+	if len(reconnectHello.Runtimes) != 2 || reconnectHello.Runtimes[1] != "acp" {
+		t.Fatalf("reconnectHello.Runtimes = %v, want [codex acp]", reconnectHello.Runtimes)
+	}
+	if len(reconnectHello.Registrations) != 2 {
+		t.Fatalf("reconnectHello.Registrations = %+v, want codex and acp", reconnectHello.Registrations)
 	}
 }
 

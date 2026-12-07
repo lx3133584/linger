@@ -11,6 +11,7 @@ import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import {
   AcpPluginLogo,
+  hasAcpRuntimeCapability,
   resolveAgentAcpHarness,
   stripHarnessPrefixFromModelLabel,
 } from "@/features/local-computer/acp-harness-brand";
@@ -146,7 +147,7 @@ export function QuickCreateLocalAgentDialog({
   const selectedComputer = placement.computer;
   const selectedRuntime = placement.runtime;
   const enabledAcpHarnesses = (selectedComputer?.acp_harnesses ?? []).filter(
-    (item) => item.enabled,
+    (item) => item.enabled && hasAcpRuntimeCapability(item),
   );
   const activeAcpHarness =
     selectedRuntime?.type === "acp"

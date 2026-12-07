@@ -43,6 +43,7 @@ import { cn } from "@/lib/cn";
 
 import {
   AcpPluginLogo,
+  hasAcpRuntimeCapability,
   resolveAgentAcpHarness,
   splitAcpHarnessModelId,
 } from "./acp-harness-brand";
@@ -172,7 +173,7 @@ export function ComputerDetail({
     desktopComputer?.status?.computerId === computer.computer_id;
   const online = displayStatus === "online";
   const enabledAcpHarnesses = (computer.acp_harnesses ?? []).filter(
-    (item) => item.enabled,
+    (item) => item.enabled && hasAcpRuntimeCapability(item),
   );
   const activeAcpHarnessIds = new Set(
     agents

@@ -8865,6 +8865,71 @@
         }
       }
     },
+    "AcpPluginSkill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "description"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "has_scripts": {
+          "type": "boolean"
+        }
+      }
+    },
+    "AcpPluginConnector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "transport", "status", "tool_names"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AcpHarnessId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "transport": {
+          "enum": ["stdio", "http"]
+        },
+        "status": {
+          "enum": [
+            "not_installed",
+            "authentication_required",
+            "ready",
+            "incompatible",
+            "error"
+          ]
+        },
+        "tool_names": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
     "AcpHarnessDiagnostic": {
       "type": "object",
       "additionalProperties": false,
@@ -8920,7 +8985,7 @@
         },
         "icon_svg": {
           "type": "string",
-          "maxLength": 8192
+          "maxLength": 16384
         },
         "uninstalled": {
           "type": "boolean"
@@ -8958,6 +9023,28 @@
           "maxItems": 100,
           "items": {
             "$ref": "#/$defs/RuntimeModel"
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["runtime", "connector", "skill"]
+          }
+        },
+        "skills": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/AcpPluginSkill"
+          }
+        },
+        "connectors": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/AcpPluginConnector"
           }
         },
         "error": {

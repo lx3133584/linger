@@ -2496,6 +2496,186 @@ export interface AcpHarnessDiagnostic {
    * @maxItems 100
    */
   models: RuntimeModel[];
+  /**
+   * @maxItems 3
+   */
+  capabilities?:
+    | []
+    | ["runtime" | "connector" | "skill"]
+    | ["runtime" | "connector" | "skill", "runtime" | "connector" | "skill"]
+    | [
+        "runtime" | "connector" | "skill",
+        "runtime" | "connector" | "skill",
+        "runtime" | "connector" | "skill",
+      ];
+  /**
+   * @maxItems 32
+   */
+  skills?: AcpPluginSkill[];
+  /**
+   * @maxItems 16
+   */
+  connectors?:
+    | []
+    | [AcpPluginConnector]
+    | [AcpPluginConnector, AcpPluginConnector]
+    | [AcpPluginConnector, AcpPluginConnector, AcpPluginConnector]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ]
+    | [
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+        AcpPluginConnector,
+      ];
   error?: {
     code:
       | "RUNTIME_NOT_INSTALLED"
@@ -2511,6 +2691,28 @@ export interface AcpHarnessEnvKeySpec {
   secret: boolean;
   required?: boolean;
   placeholder?: string;
+}
+export interface AcpPluginSkill {
+  name: string;
+  description: string;
+  has_scripts?: boolean;
+}
+export interface AcpPluginConnector {
+  id: AcpHarnessId;
+  name: string;
+  description?: string;
+  transport: "stdio" | "http";
+  status:
+    | "not_installed"
+    | "authentication_required"
+    | "ready"
+    | "incompatible"
+    | "error";
+  /**
+   * @maxItems 128
+   */
+  tool_names: string[];
+  message?: string;
 }
 export interface WorkspaceGrant {
   grant_id: Id;

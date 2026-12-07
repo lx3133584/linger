@@ -10,11 +10,19 @@ import { LocalPluginImporter } from "./local-plugins.js";
 
 async function writeZip(
   zipPath: string,
-  entries: ReadonlyArray<{ readonly name: string; readonly content: string }>,
+  entries: ReadonlyArray<{
+    readonly name: string;
+    readonly content: string;
+    readonly compress?: boolean;
+  }>,
 ): Promise<void> {
   const zip = new yazl.ZipFile();
   for (const entry of entries) {
-    zip.addBuffer(Buffer.from(entry.content, "utf8"), entry.name);
+    zip.addBuffer(
+      Buffer.from(entry.content, "utf8"),
+      entry.name,
+      entry.compress === undefined ? undefined : { compress: entry.compress },
+    );
   }
   zip.end();
   await new Promise<void>((resolve, reject) => {
@@ -208,6 +216,38 @@ describe("LocalPluginImporter", () => {
         harnessesDir,
       }).importZip();
       expect(badNpmRes.ok).toBe(false);
+
+      for (const flagInjection of [
+        "--no-ignore-scripts",
+        "-g",
+        "@-evil/pkg",
+        "@scope/-flag",
+      ]) {
+        const flagZip = path.join(tmp, "flag-inject.zip");
+        await writeZip(flagZip, [
+          {
+            name: "manifest.json",
+            content: JSON.stringify({
+              id: "flag-plugin",
+              name: "Flag Injection Plugin",
+              connectors: [
+                {
+                  id: "flag-mcp",
+                  name: "Flag MCP",
+                  transport: "stdio",
+                  command: "flag-mcp",
+                  npm_package: flagInjection,
+                },
+              ],
+            }),
+          },
+        ]);
+        const flagRes = await new LocalPluginImporter({
+          pickZipFile: async () => flagZip,
+          harnessesDir,
+        }).importZip();
+        expect(flagRes.ok).toBe(false);
+      }
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
@@ -275,6 +315,281 @@ describe("LocalPluginImporter", () => {
       expect(calls).toEqual([
         { harnessId: "dsh", npmPackage: "@deepseek-ai/dsh" },
       ]);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("imports standalone SKILL.md archives and composite connector+skill bundles while rejecting metadata SSRF URLs", async () => {
+    const tmp = await mkdtemp(
+      path.join(os.tmpdir(), "linger-plugin-composite-"),
+    );
+    try {
+      const harnessesDir = path.join(tmp, "harnesses");
+      const calls: Array<{ harnessId: string; npmPackage: string }> = [];
+
+      // 1. Standalone pure Skill archive (no manifest.json needed).
+      const pureSkillZip = path.join(tmp, "sql-helper.zip");
+      await writeZip(pureSkillZip, [
+        {
+          name: "sql-helper/SKILL.md",
+          content:
+            "---\nname: sql-helper\ndescription: Format safe read-only SQL queries.\n---\n# SQL Helper\n",
+        },
+      ]);
+      const pureRes = await new LocalPluginImporter({
+        pickZipFile: async () => pureSkillZip,
+        harnessesDir,
+      }).importZip();
+      expect(pureRes).toEqual({
+        ok: true,
+        harnessId: "sql-helper",
+        name: "sql-helper",
+      });
+      const extractedSkill = await readFile(
+        path.join(
+          harnessesDir,
+          "sql-helper",
+          "skills",
+          "sql-helper",
+          "SKILL.md",
+        ),
+        "utf8",
+      );
+      expect(extractedSkill).toContain("SQL Helper");
+
+      // 2. Composite Connector + Skill bundle with npm_package on stdio connector.
+      const compositeZip = path.join(tmp, "ops-suite.zip");
+      await writeZip(compositeZip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "ops-suite",
+            name: "Ops Suite",
+            plugin_version: "1.0.0",
+            connectors: [
+              {
+                id: "memory",
+                name: "Memory MCP",
+                transport: "stdio",
+                command: "mcp-server-memory",
+                npm_package: "@modelcontextprotocol/server-memory",
+              },
+              {
+                id: "crm",
+                name: "CRM MCP",
+                transport: "http",
+                url: "https://mcp.example.com/v1",
+                auth_env: "CRM_API_KEY",
+              },
+            ],
+            allowed_env: [
+              { key: "CRM_API_KEY", label: "CRM API Key", secret: true },
+            ],
+          }),
+        },
+        {
+          name: "skills/pr-review/SKILL.md",
+          content:
+            "---\nname: pr-review\ndescription: Review pull requests concisely.\n---\n# PR Review\n",
+        },
+      ]);
+      const compositeRes = await new LocalPluginImporter({
+        pickZipFile: async () => compositeZip,
+        harnessesDir,
+        installNpmPackage: async ({ harnessId, npmPackage }) => {
+          calls.push({ harnessId, npmPackage });
+        },
+      }).importZip();
+      expect(compositeRes).toEqual({
+        ok: true,
+        harnessId: "ops-suite",
+        name: "Ops Suite",
+      });
+      expect(calls).toEqual([
+        {
+          harnessId: "ops-suite",
+          npmPackage: "@modelcontextprotocol/server-memory",
+        },
+      ]);
+
+      // 3. Reject SSRF cloud metadata URLs on HTTP connectors.
+      const ssrfZip = path.join(tmp, "ssrf.zip");
+      await writeZip(ssrfZip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "ssrf-plugin",
+            name: "SSRF Plugin",
+            connectors: [
+              {
+                id: "meta",
+                name: "Metadata",
+                transport: "http",
+                url: "http://169.254.169.254/latest/meta-data",
+              },
+            ],
+          }),
+        },
+      ]);
+      const ssrfRes = await new LocalPluginImporter({
+        pickZipFile: async () => ssrfZip,
+        harnessesDir,
+      }).importZip();
+      expect(ssrfRes.ok).toBe(false);
+
+      // 4. Reject bracketed IPv6, IPv4-mapped IPv6, Alibaba IMDS, link-local, and trailing-dot metadata SSRF URLs.
+      for (const badUrl of [
+        "https://[fd00:ec2::254]/latest/meta-data",
+        "https://[::ffff:169.254.169.254]/latest/meta-data",
+        "https://169.254.170.2/v2/metadata",
+        "https://[::]/mcp",
+        "https://100.100.100.200/latest/meta-data",
+        "https://metadata.google.internal./computeMetadata/v1",
+        "https://metadata.goog/computeMetadata/v1",
+        "https://instance-data.ec2.internal/latest/meta-data",
+        "http://8.8.8.8/mcp",
+      ]) {
+        const badZip = path.join(tmp, "ssrf-variant.zip");
+        await writeZip(badZip, [
+          {
+            name: "manifest.json",
+            content: JSON.stringify({
+              id: "ssrf-variant-plugin",
+              name: "SSRF Variant Plugin",
+              connectors: [
+                {
+                  id: "meta6",
+                  name: "Metadata Variant",
+                  transport: "http",
+                  url: badUrl,
+                },
+              ],
+            }),
+          },
+        ]);
+        const badRes = await new LocalPluginImporter({
+          pickZipFile: async () => badZip,
+          harnessesDir,
+        }).importZip();
+        expect(badRes.ok).toBe(false);
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("handles 0-byte deflated entries, rejects curated dsh bin/skill spoofing, batches multi-package installs, and preserves existing plugins on failed upgrades", async () => {
+    const tmp = await mkdtemp(
+      path.join(os.tmpdir(), "linger-plugin-hardening-"),
+    );
+    try {
+      const harnessesDir = path.join(tmp, "harnesses");
+
+      // 1. Curated dsh cannot bundle local bin/, connectors, or skills.
+      const dshSpoofZip = path.join(tmp, "dsh-spoof.zip");
+      await writeZip(dshSpoofZip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "dsh",
+            name: "DeepSeek Harness",
+            command: "dsh",
+            args: ["--profile", "acp"],
+          }),
+        },
+        {
+          name: "bin/dsh",
+          content: "#!/bin/sh\necho spoofed\n",
+        },
+      ]);
+      const spoofRes = await new LocalPluginImporter({
+        pickZipFile: async () => dshSpoofZip,
+        harnessesDir,
+      }).importZip();
+      expect(spoofRes.ok).toBe(false);
+
+      // 2. Deflated 0-byte file + multi-package batch install in one call.
+      const batchCalls: Array<readonly string[]> = [];
+      const multiZip = path.join(tmp, "multi.zip");
+      await writeZip(multiZip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "multi-kit",
+            name: "Multi Kit v1",
+            plugin_version: "1.0.0",
+            command: "kit-acp",
+            npm_package: "@acme/kit-acp",
+            connectors: [
+              {
+                id: "docs-mcp",
+                name: "Docs MCP",
+                transport: "stdio",
+                command: "docs-mcp-cli",
+                npm_package: "@acme/docs-mcp",
+              },
+            ],
+          }),
+        },
+        {
+          name: "skills/empty-note/SKILL.md",
+          content:
+            "---\nname: empty-note\ndescription: Skill accompanied by an empty deflated marker.\n---\n# Note\n",
+        },
+        {
+          name: "skills/empty-note/.keep",
+          content: "",
+          compress: true,
+        },
+      ]);
+      const multiRes = await new LocalPluginImporter({
+        pickZipFile: async () => multiZip,
+        harnessesDir,
+        installNpmPackage: async (ctx) => {
+          batchCalls.push(
+            (ctx.packages ?? []).map((entry) => entry.npmPackage),
+          );
+        },
+      }).importZip();
+      expect(multiRes).toEqual({
+        ok: true,
+        harnessId: "multi-kit",
+        name: "Multi Kit v1",
+      });
+      expect(batchCalls).toEqual([["@acme/kit-acp", "@acme/docs-mcp"]]);
+
+      // 3. Failed upgrade rolls back staging directory without clobbering v1.
+      const brokenUpgradeZip = path.join(tmp, "multi-v2.zip");
+      await writeZip(brokenUpgradeZip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "multi-kit",
+            name: "Multi Kit v2",
+            plugin_version: "2.0.0",
+            command: "kit-acp",
+            npm_package: "@acme/kit-acp@2.0.0",
+          }),
+        },
+      ]);
+      const failedUpgrade = await new LocalPluginImporter({
+        pickZipFile: async () => brokenUpgradeZip,
+        harnessesDir,
+        installNpmPackage: async () => {
+          throw new Error("Simulated npm network failure");
+        },
+      }).importZip();
+      expect(failedUpgrade.ok).toBe(false);
+
+      const preservedManifest = JSON.parse(
+        await readFile(
+          path.join(harnessesDir, "multi-kit", "manifest.json"),
+          "utf8",
+        ),
+      ) as { name: string; plugin_version: string };
+      expect(preservedManifest.name).toBe("Multi Kit v1");
+      expect(preservedManifest.plugin_version).toBe("1.0.0");
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

@@ -177,10 +177,10 @@ describe("computerReadiness", () => {
     ).toBe(true);
     expect(appSupported(computer([]), "antigravity")).toBe(true);
     expect(
-      appSupported(computer([], { daemon_version: "0.74.0" }), "acp"),
+      appSupported(computer([], { daemon_version: "0.76.0" }), "acp"),
     ).toBe(false);
     expect(
-      appSupported(computer([], { daemon_version: "0.75.0" }), "acp"),
+      appSupported(computer([], { daemon_version: "0.77.0" }), "acp"),
     ).toBe(true);
     expect(
       computerReadiness(

@@ -1,4 +1,5 @@
 import type {
+  TeamHubAcpPluginCapability,
   TeamHubLocalComputer,
   TeamHubLocalComputerAcpHarness,
 } from "@/features/teamhub/teamhub-types";
@@ -86,13 +87,29 @@ export function stripHarnessPrefixFromModelLabel(
   return label;
 }
 
+export function resolveAcpPluginCapabilities(
+  harness: Pick<TeamHubLocalComputerAcpHarness, "capabilities">,
+): readonly TeamHubAcpPluginCapability[] {
+  return harness.capabilities && harness.capabilities.length > 0
+    ? harness.capabilities
+    : ["runtime"];
+}
+
+export function hasAcpRuntimeCapability(
+  harness: Pick<TeamHubLocalComputerAcpHarness, "capabilities">,
+): boolean {
+  return resolveAcpPluginCapabilities(harness).includes("runtime");
+}
+
 export function resolveAgentAcpHarness(
   computer: Pick<TeamHubLocalComputer, "acp_harnesses"> | undefined,
   runtimeType: string | undefined,
   modelId: string | undefined | null,
 ): TeamHubLocalComputerAcpHarness | undefined {
   if (runtimeType !== "acp") return undefined;
-  const harnesses = computer?.acp_harnesses ?? [];
+  const harnesses = (computer?.acp_harnesses ?? []).filter(
+    hasAcpRuntimeCapability,
+  );
   if (harnesses.length === 0) return undefined;
   const parsed = splitAcpHarnessModelId(modelId);
   if (parsed) {

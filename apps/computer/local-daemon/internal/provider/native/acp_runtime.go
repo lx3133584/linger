@@ -127,6 +127,7 @@ func (r *acpRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*R
 	if strings.TrimSpace(prompt) == "" {
 		return nil, fmt.Errorf("%s requires a non-empty prompt", name)
 	}
+	spec = acpWithActivePluginSkills(spec, r.profile.Env)
 	mcpConfig := mcpNamespace(spec.MCPServers)
 	directServers, err := acpMCPServers(mcpConfig)
 	if err != nil {
@@ -637,6 +638,17 @@ func (t *acpTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, er
 			ExpectedTurnID: request.ExpectedTurnID,
 			ActualTurnID:   actual,
 			Message:        name + " has no matching active turn",
+		}
+	}
+	if t.hookEP == nil && t.phase != "waiting_background" {
+		actual := t.turnID
+		t.mu.Unlock()
+		return SteerAck{}, &SteerError{
+			Effect:         "definitely_not_applied",
+			Reason:         "rejected",
+			ExpectedTurnID: request.ExpectedTurnID,
+			ActualTurnID:   actual,
+			Message:        name + " does not support mid-turn steering",
 		}
 	}
 	steer := &acpSteer{text: request.Input, done: make(chan error, 1)}

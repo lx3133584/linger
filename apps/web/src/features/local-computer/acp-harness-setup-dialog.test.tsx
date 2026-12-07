@@ -55,7 +55,7 @@ function sampleComputer(
     active_operations: 0,
     acp_harnesses: harnesses,
     computer_id: "mac-studio",
-    daemon_version: "0.75.0",
+    daemon_version: "0.77.0",
     display_name: "Mac Studio",
     platform: "darwin",
     runtimes: [{ models: [], status: "ready", type: "codex" }],

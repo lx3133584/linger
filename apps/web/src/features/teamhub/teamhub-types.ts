@@ -33,6 +33,11 @@ export type TeamHubAcpHarnessConfigureView =
   components["schemas"]["AcpHarnessConfigureView"];
 export type TeamHubAcpHarnessErrorCode =
   components["schemas"]["AcpHarnessErrorCode"];
+export type TeamHubAcpPluginCapability =
+  components["schemas"]["AcpPluginCapability"];
+export type TeamHubAcpPluginSkill = components["schemas"]["AcpPluginSkill"];
+export type TeamHubAcpPluginConnector =
+  components["schemas"]["AcpPluginConnector"];
 export type TeamHubLocalComputerAppGrant =
   components["schemas"]["LocalComputerAppGrant"];
 export type TeamHubLocalComputerAppGrantList =

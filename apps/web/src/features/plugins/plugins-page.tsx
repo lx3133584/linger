@@ -16,6 +16,8 @@ import { Icon } from "@/components/ui/icon";
 import { configureLocalComputerAcpHarness } from "@/features/local-computer/acp-harness-api";
 import {
   AcpPluginLogo,
+  hasAcpRuntimeCapability,
+  resolveAcpPluginCapabilities,
   stripHarnessPrefixFromModelLabel,
 } from "@/features/local-computer/acp-harness-brand";
 import { AcpHarnessSetupDialog } from "@/features/local-computer/acp-harness-setup-dialog";
@@ -416,9 +418,28 @@ function InstalledPluginCard({
   online: boolean;
 }) {
   const t = useT();
+  const capabilities = resolveAcpPluginCapabilities(harness);
   const modelLabels = harness.models
     .map((model) => stripHarnessPrefixFromModelLabel(model.label, harness.name))
     .join(", ");
+  const connectorLabels = (harness.connectors ?? [])
+    .map((connector) =>
+      connector.tool_names.length > 0
+        ? t(pluginsMessages.connectorWithTools, {
+            count: connector.tool_names.length,
+            name: connector.name,
+          })
+        : connector.name,
+    )
+    .join(", ");
+  const skillLabels = (harness.skills ?? [])
+    .map((skill) => `/${skill.name}`)
+    .join(", ");
+  const canConfigure =
+    harness.allowed_env.length > 0 ||
+    Boolean(harness.docs_url) ||
+    Boolean(harness.install_hint) ||
+    hasAcpRuntimeCapability(harness);
 
   const statusPill = !harness.enabled ? (
     <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
@@ -474,10 +495,30 @@ function InstalledPluginCard({
           {versionText ? (
             <span className="text-xs text-muted-foreground">{versionText}</span>
           ) : null}
-          <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-            <span aria-hidden className="size-1.5 rounded-full bg-blue-500" />
-            {t(pluginsMessages.acpHarnessBadge)}
-          </span>
+          {capabilities.map((capability) => (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+              key={capability}
+            >
+              <span
+                aria-hidden
+                className={
+                  capability === "runtime"
+                    ? "size-1.5 rounded-full bg-blue-500"
+                    : capability === "connector"
+                      ? "size-1.5 rounded-full bg-indigo-500"
+                      : "size-1.5 rounded-full bg-teal-500"
+                }
+              />
+              {t(
+                capability === "runtime"
+                  ? pluginsMessages.acpHarnessBadge
+                  : capability === "connector"
+                    ? pluginsMessages.connectorBadge
+                    : pluginsMessages.skillBadge,
+              )}
+            </span>
+          ))}
           {statusPill}
         </div>
         {harness.description ? (
@@ -487,26 +528,40 @@ function InstalledPluginCard({
           <p className="text-xs text-muted-foreground">
             {t(pluginsMessages.modelsLine, { models: modelLabels })}
           </p>
-        ) : !harness.installed && harness.install_hint ? (
+        ) : null}
+        {connectorLabels ? (
+          <p className="text-xs text-muted-foreground">
+            {t(pluginsMessages.connectorsLine, { connectors: connectorLabels })}
+          </p>
+        ) : null}
+        {skillLabels ? (
+          <p className="text-xs text-muted-foreground">
+            {t(pluginsMessages.skillsLine, { skills: skillLabels })}
+          </p>
+        ) : null}
+        {!harness.installed && harness.install_hint ? (
           <p className="font-mono text-[11px] text-muted-foreground">
             {t(pluginsMessages.installCommandLine, {
               command: harness.install_hint,
             })}
           </p>
-        ) : harness.enabled && harness.status === "error" && harness.message ? (
+        ) : null}
+        {harness.enabled && harness.status === "error" && harness.message ? (
           <p className="text-xs text-app-danger">{harness.message}</p>
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-2.5 pt-0.5">
-        <Button
-          disabled={!online || busy}
-          onClick={onConfigure}
-          size="compact"
-          tone="secondary"
-        >
-          <Icon icon={Settings01Icon} size={13} />
-          {t(pluginsMessages.configureButton)}
-        </Button>
+        {canConfigure ? (
+          <Button
+            disabled={!online || busy}
+            onClick={onConfigure}
+            size="compact"
+            tone="secondary"
+          >
+            <Icon icon={Settings01Icon} size={13} />
+            {t(pluginsMessages.configureButton)}
+          </Button>
+        ) : null}
         <button
           aria-label={t(pluginsMessages.uninstallAria, { name: harness.name })}
           className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"

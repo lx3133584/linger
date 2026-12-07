@@ -1399,7 +1399,7 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 		}
 		if runtimeType == "acp" && acpManager != nil {
 			installation.ResolveModelHarness = func(model string) (lingercontext.HarnessExecution, bool) {
-				execSpec, ok := acpManager.ResolveModelExecution(model, nil)
+				execSpec, ok := acpManager.ResolveModelExecution(model, runtimeEnvironment)
 				if !ok {
 					return lingercontext.HarnessExecution{}, false
 				}

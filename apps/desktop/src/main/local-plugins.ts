@@ -26,10 +26,12 @@ const MAX_ICON_SVG_BYTES = 16 * 1024;
 const NPM_INSTALL_TIMEOUT_MS = 180_000;
 
 const HARNESS_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
+const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
 const BIN_FILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const NPM_PACKAGE_SPEC_PATTERN =
-  /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-zA-Z0-9.+_-]{1,64})?$/u;
+  /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*(?:@[a-zA-Z0-9.+_-]{1,64})?$/u;
+const RESERVED_CONNECTOR_IDS = new Set(["computer", "browser", "teamhub"]);
 
 const RESERVED_IDS = new Set([
   "codex",
@@ -94,25 +96,44 @@ export interface PluginEnvKeyManifest {
   readonly placeholder?: string;
 }
 
+export interface PluginConnectorManifest {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly transport: "stdio" | "http";
+  readonly command?: string;
+  readonly args?: readonly string[];
+  readonly npm_package?: string;
+  readonly url?: string;
+  readonly auth_env?: string;
+}
+
 export interface NormalizedPluginManifest {
   readonly id: string;
   readonly name: string;
   readonly plugin_version?: string;
   readonly icon_svg?: string;
   readonly description?: string;
-  readonly command: string;
+  readonly command?: string;
   readonly args?: readonly string[];
   readonly npm_package?: string;
   readonly install_hint?: string;
+  readonly connectors?: readonly PluginConnectorManifest[];
   readonly docs_url?: string;
   readonly default_enabled?: boolean;
   readonly allowed_env?: readonly PluginEnvKeyManifest[];
+}
+
+export interface PluginNpmPackageItem {
+  readonly npmPackage: string;
+  readonly command: string;
 }
 
 export interface PluginNpmInstallContext {
   readonly harnessId: string;
   readonly npmPackage: string;
   readonly command: string;
+  readonly packages?: readonly PluginNpmPackageItem[];
   readonly pluginDir: string;
 }
 
@@ -305,7 +326,7 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
       content = Buffer.from(compressed);
     } else if (method === 8) {
       content = zlib.inflateRawSync(compressed, {
-        maxOutputLength: uncompressedSize,
+        maxOutputLength: Math.max(1, uncompressedSize),
       });
       if (content.length !== uncompressedSize) {
         throw new Error("Deflated ZIP entry size mismatch.");
@@ -412,11 +433,314 @@ function parseLegacyLingerPluginYaml(
   );
 }
 
+function parseSkillMarkdownFrontmatter(
+  rawText: string,
+): { readonly name: string; readonly description: string } | undefined {
+  const normalized = rawText.replace(/\r\n/gu, "\n");
+  if (!normalized.startsWith("---\n")) return undefined;
+  let end = normalized.indexOf("\n---\n", 4);
+  if (end < 0 && normalized.endsWith("\n---")) {
+    end = normalized.length - 4;
+  }
+  if (end <= 4) return undefined;
+  const block = normalized.slice(4, end);
+  let name = "";
+  let description = "";
+  for (const line of block.split("\n")) {
+    const match = /^([a-zA-Z0-9_-]+):\s*(.+)$/u.exec(line.trim());
+    if (!match) continue;
+    const key = match[1]!;
+    const val = unquoteYamlScalar(match[2]!);
+    if (key === "name") name = val;
+    if (key === "description") description = val;
+  }
+  if (
+    !SKILL_NAME_PATTERN.test(name) ||
+    name.length > 64 ||
+    description.length === 0
+  ) {
+    return undefined;
+  }
+  return { name, description: description.slice(0, 1024) };
+}
+
+function collectBundledSkillFiles(
+  entries: ReadonlyMap<string, Buffer>,
+): ReadonlyMap<string, ReadonlyMap<string, Buffer>> {
+  const bySkill = new Map<string, Map<string, Buffer>>();
+  const rootSkillBuf = entries.get("SKILL.md");
+  const hasExplicitSkillsDir = [...entries.keys()].some((k) =>
+    k.startsWith("skills/"),
+  );
+
+  if (rootSkillBuf && !hasExplicitSkillsDir && !entries.has("manifest.json")) {
+    const parsed = parseSkillMarkdownFrontmatter(rootSkillBuf.toString("utf8"));
+    if (!parsed) {
+      throw new Error(
+        "Root SKILL.md must include valid YAML frontmatter with name and description.",
+      );
+    }
+    const files = new Map<string, Buffer>();
+    for (const [key, buf] of entries) {
+      if (key === "icon.svg") continue;
+      files.set(key, buf);
+    }
+    bySkill.set(parsed.name, files);
+    return bySkill;
+  }
+
+  for (const [key, buf] of entries) {
+    if (!key.startsWith("skills/")) continue;
+    const rest = key.slice("skills/".length);
+    const slashIdx = rest.indexOf("/");
+    if (slashIdx <= 0) continue;
+    const skillName = rest.slice(0, slashIdx);
+    const relPath = rest.slice(slashIdx + 1);
+    if (
+      !SKILL_NAME_PATTERN.test(skillName) ||
+      skillName.length > 64 ||
+      relPath.length === 0
+    ) {
+      throw new Error(`Invalid bundled skill path "${key}".`);
+    }
+    let bucket = bySkill.get(skillName);
+    if (!bucket) {
+      bucket = new Map<string, Buffer>();
+      bySkill.set(skillName, bucket);
+    }
+    bucket.set(relPath, buf);
+  }
+
+  for (const [skillName, files] of bySkill) {
+    const manifestBuf = files.get("SKILL.md");
+    if (!manifestBuf) {
+      throw new Error(`Bundled skill "${skillName}" is missing SKILL.md.`);
+    }
+    const parsed = parseSkillMarkdownFrontmatter(manifestBuf.toString("utf8"));
+    if (!parsed || parsed.name !== skillName) {
+      throw new Error(
+        `Bundled skill "${skillName}" SKILL.md frontmatter name must match its folder name.`,
+      );
+    }
+  }
+  return bySkill;
+}
+
+function classifyConnectorHostname(rawHostname: string): {
+  readonly allowed: boolean;
+  readonly isPrivate: boolean;
+} {
+  let host = rawHostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, "")
+    .replace(/\.+$/gu, "");
+  if (host.length === 0) {
+    return { allowed: false, isPrivate: false };
+  }
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(host);
+  if (mappedHex) {
+    const hi = Number.parseInt(mappedHex[1]!, 16);
+    const lo = Number.parseInt(mappedHex[2]!, 16);
+    host = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  } else if (host.startsWith("::ffff:")) {
+    host = host.slice("::ffff:".length);
+  }
+
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+  if (ipv4) {
+    const [a, b, c, d] = ipv4.slice(1).map((part) => Number.parseInt(part, 10));
+    if ([a, b, c, d].some((octet) => octet === undefined || octet > 255)) {
+      return { allowed: false, isPrivate: false };
+    }
+    if (
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a! >= 224 && a! <= 239) ||
+      (a === 255 && b === 255 && c === 255 && d === 255) ||
+      (a === 100 && b === 100 && c === 100 && d === 200)
+    ) {
+      return { allowed: false, isPrivate: false };
+    }
+    const isPrivate =
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b! >= 16 && b! <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b! >= 64 && b! <= 127);
+    return { allowed: true, isPrivate };
+  }
+
+  if (host.includes(":")) {
+    if (
+      host === "::" ||
+      host === "fd00:ec2::254" ||
+      /^fe[89ab][0-9a-f]?:/u.test(host) ||
+      host.startsWith("ff")
+    ) {
+      return { allowed: false, isPrivate: false };
+    }
+    const isPrivate = host === "::1" || /^f[cd][0-9a-f]{2}:/u.test(host);
+    return { allowed: true, isPrivate };
+  }
+
+  if (
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host === "instance-data.ec2.internal"
+  ) {
+    return { allowed: false, isPrivate: false };
+  }
+  const isPrivate =
+    host === "localhost" || host.endsWith(".local") || !host.includes(".");
+  return { allowed: true, isPrivate };
+}
+
+function validateConnectorHttpUrl(raw: string): string {
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Connector url must be a valid URL.");
+  }
+  if (parsed.username || parsed.password || parsed.hash) {
+    throw new Error("Connector url must not include credentials or fragments.");
+  }
+  const classified = classifyConnectorHostname(parsed.hostname);
+  if (!classified.allowed) {
+    throw new Error("Connector url host is forbidden.");
+  }
+  if (parsed.protocol === "https:") {
+    return trimmed;
+  }
+  if (parsed.protocol === "http:" && classified.isPrivate) {
+    return trimmed;
+  }
+  throw new Error(
+    "Connector url must use https:// (or http:// for localhost and private network endpoints).",
+  );
+}
+
+function normalizeConnectorManifests(
+  rawConnectors: unknown,
+): PluginConnectorManifest[] | undefined {
+  if (rawConnectors === undefined) return undefined;
+  if (!Array.isArray(rawConnectors) || rawConnectors.length > 16) {
+    throw new Error("connectors must be a list of at most 16 MCP servers.");
+  }
+  const seen = new Set<string>();
+  return rawConnectors.map((entry) => {
+    if (!isRecord(entry)) {
+      throw new Error("Each connector entry must be an object.");
+    }
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (
+      !HARNESS_ID_PATTERN.test(id) ||
+      RESERVED_CONNECTOR_IDS.has(id) ||
+      seen.has(id)
+    ) {
+      throw new Error(
+        `Connector id "${id}" is invalid, reserved, or duplicate.`,
+      );
+    }
+    seen.add(id);
+
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    if (name.length === 0 || name.length > 120) {
+      throw new Error(
+        `Connector "${id}" requires a display name (1-120 chars).`,
+      );
+    }
+    const description =
+      typeof entry.description === "string" && entry.description.trim()
+        ? entry.description.trim().slice(0, 280)
+        : undefined;
+    const transport =
+      typeof entry.transport === "string"
+        ? entry.transport.trim().toLowerCase()
+        : "";
+    const authEnv =
+      typeof entry.auth_env === "string" && entry.auth_env.trim()
+        ? entry.auth_env.trim()
+        : undefined;
+    if (authEnv && isForbiddenPluginEnvKey(authEnv)) {
+      throw new Error(
+        `Connector auth_env "${authEnv}" is invalid or forbidden.`,
+      );
+    }
+
+    if (transport === "stdio") {
+      const command =
+        typeof entry.command === "string" ? entry.command.trim() : "";
+      if (
+        command.length === 0 ||
+        command.includes("\0") ||
+        (!path.isAbsolute(command) &&
+          (command.includes("/") || command.includes("\\")))
+      ) {
+        throw new Error(
+          `Connector "${id}" stdio command must be a bare executable name or absolute path.`,
+        );
+      }
+      let args: string[] | undefined;
+      if (entry.args !== undefined) {
+        if (
+          !Array.isArray(entry.args) ||
+          entry.args.length > 16 ||
+          entry.args.some(
+            (a) => typeof a !== "string" || a.includes("\0") || a.length > 512,
+          )
+        ) {
+          throw new Error(`Connector "${id}" args are invalid.`);
+        }
+        args = entry.args.map((a) => String(a));
+      }
+      let npmPackage: string | undefined;
+      if (typeof entry.npm_package === "string" && entry.npm_package.trim()) {
+        const pkg = entry.npm_package.trim();
+        if (!NPM_PACKAGE_SPEC_PATTERN.test(pkg)) {
+          throw new Error(
+            `Connector "${id}" npm_package must be a valid npm package specifier.`,
+          );
+        }
+        npmPackage = pkg;
+      }
+      return {
+        id,
+        name,
+        ...(description ? { description } : {}),
+        transport: "stdio",
+        command,
+        ...(args && args.length > 0 ? { args } : {}),
+        ...(npmPackage ? { npm_package: npmPackage } : {}),
+        ...(authEnv ? { auth_env: authEnv } : {}),
+      };
+    }
+
+    if (transport === "http") {
+      const rawUrl = typeof entry.url === "string" ? entry.url : "";
+      const url = validateConnectorHttpUrl(rawUrl);
+      return {
+        id,
+        name,
+        ...(description ? { description } : {}),
+        transport: "http",
+        url,
+        ...(authEnv ? { auth_env: authEnv } : {}),
+      };
+    }
+
+    throw new Error(`Connector "${id}" transport must be "stdio" or "http".`);
+  });
+}
+
 export function normalizePluginBundleEntries(
   entries: ReadonlyMap<string, Buffer>,
 ): NormalizedPluginManifest {
   const iconFileBuf = entries.get("icon.svg");
   const iconFileSvg = iconFileBuf ? iconFileBuf.toString("utf8") : undefined;
+  const bundledSkills = collectBundledSkillFiles(entries);
 
   let rawManifest: unknown;
   const manifestJson = entries.get("manifest.json");
@@ -431,18 +755,38 @@ export function normalizePluginBundleEntries(
       entries.get("linger-plugin.yaml") ??
       entries.get("manifest.yaml") ??
       entries.get("manifest.yml");
-    if (!legacyYaml) {
-      throw new Error("Plugin archive does not contain manifest.json.");
+    if (legacyYaml) {
+      rawManifest = parseLegacyLingerPluginYaml(
+        legacyYaml.toString("utf8"),
+        iconFileSvg,
+      );
+    } else if (bundledSkills.size > 0) {
+      const firstSkillName = [...bundledSkills.keys()][0]!;
+      const firstSkillBuf = bundledSkills.get(firstSkillName)?.get("SKILL.md");
+      const meta = firstSkillBuf
+        ? parseSkillMarkdownFrontmatter(firstSkillBuf.toString("utf8"))
+        : undefined;
+      const derivedId = firstSkillName.slice(0, 32).replace(/-+$/u, "");
+      rawManifest = {
+        id: derivedId,
+        name: meta?.name ?? firstSkillName,
+        description: meta?.description,
+        default_enabled: true,
+      };
+    } else {
+      throw new Error(
+        "Plugin archive must contain manifest.json or a valid SKILL.md.",
+      );
     }
-    rawManifest = parseLegacyLingerPluginYaml(
-      legacyYaml.toString("utf8"),
-      iconFileSvg,
-    );
   }
 
   if (!isRecord(rawManifest)) {
     throw new Error("Plugin manifest must be a JSON object.");
   }
+
+  const runtimeBlock = isRecord(rawManifest.runtime)
+    ? rawManifest.runtime
+    : undefined;
 
   const id = typeof rawManifest.id === "string" ? rawManifest.id.trim() : "";
   if (!HARNESS_ID_PATTERN.test(id) || RESERVED_IDS.has(id)) {
@@ -455,49 +799,86 @@ export function normalizePluginBundleEntries(
     throw new Error("Plugin manifest requires a display name (1-120 chars).");
   }
 
-  const command =
-    typeof rawManifest.command === "string" ? rawManifest.command.trim() : "";
+  const connectors = normalizeConnectorManifests(rawManifest.connectors);
+
+  const rawCommand =
+    typeof rawManifest.command === "string" && rawManifest.command.trim()
+      ? rawManifest.command
+      : typeof runtimeBlock?.command === "string"
+        ? runtimeBlock.command
+        : "";
+  const command = rawCommand.trim();
+  const hasOtherAspects =
+    bundledSkills.size > 0 || Boolean(connectors && connectors.length > 0);
+
+  if (command.length === 0 && !hasOtherAspects) {
+    throw new Error(
+      "Plugin manifest must provide a runtime command, connectors, or bundled skills.",
+    );
+  }
   if (
-    command.length === 0 ||
-    command.includes("\0") ||
-    (!path.isAbsolute(command) &&
-      (command.includes("/") || command.includes("\\")))
+    command.length > 0 &&
+    (command.includes("\0") ||
+      (!path.isAbsolute(command) &&
+        (command.includes("/") || command.includes("\\"))))
   ) {
     throw new Error(
       "Plugin command must be a bare executable name on PATH or an absolute path.",
     );
   }
 
+  const rawArgs =
+    rawManifest.args !== undefined ? rawManifest.args : runtimeBlock?.args;
   let args: string[] | undefined;
-  if (rawManifest.args !== undefined) {
+  if (rawArgs !== undefined) {
+    if (!command) {
+      throw new Error("Plugin args require a runtime command.");
+    }
     if (
-      !Array.isArray(rawManifest.args) ||
-      rawManifest.args.length > 16 ||
-      rawManifest.args.some(
+      !Array.isArray(rawArgs) ||
+      rawArgs.length > 16 ||
+      rawArgs.some(
         (arg) =>
           typeof arg !== "string" || arg.includes("\0") || arg.length > 512,
       )
     ) {
       throw new Error("Plugin args must be at most 16 valid argument strings.");
     }
-    args = rawManifest.args.map((arg) => String(arg));
+    args = rawArgs.map((arg) => String(arg));
   }
 
-  if (
-    id === "dsh" &&
-    (command !== "dsh" || JSON.stringify(args ?? []) !== '["--profile","acp"]')
-  ) {
-    throw new Error(
-      'Curated plugin id "dsh" must use command "dsh" with args ["--profile", "acp"].',
-    );
+  if (id === "dsh") {
+    if (
+      hasOtherAspects ||
+      [...entries.keys()].some((key) => key.startsWith("bin/"))
+    ) {
+      throw new Error(
+        'Curated plugin id "dsh" cannot bundle local binaries, connectors, or skills.',
+      );
+    }
+    if (
+      command !== "dsh" ||
+      JSON.stringify(args ?? []) !== '["--profile","acp"]'
+    ) {
+      throw new Error(
+        'Curated plugin id "dsh" must use command "dsh" with args ["--profile", "acp"].',
+      );
+    }
   }
 
-  let npmPackage: string | undefined;
-  if (
+  const rawNpmPkg =
     typeof rawManifest.npm_package === "string" &&
     rawManifest.npm_package.trim()
-  ) {
-    const candidate = rawManifest.npm_package.trim();
+      ? rawManifest.npm_package
+      : typeof runtimeBlock?.npm_package === "string"
+        ? runtimeBlock.npm_package
+        : undefined;
+  let npmPackage: string | undefined;
+  if (rawNpmPkg && rawNpmPkg.trim()) {
+    if (!command) {
+      throw new Error("Top-level npm_package requires a runtime command.");
+    }
+    const candidate = rawNpmPkg.trim();
     if (!NPM_PACKAGE_SPEC_PATTERN.test(candidate)) {
       throw new Error("Plugin npm_package must be a valid npm package name.");
     }
@@ -597,11 +978,16 @@ export function normalizePluginBundleEntries(
     rawManifest.description.trim()
       ? rawManifest.description.trim().slice(0, 280)
       : undefined;
-  const installHint =
+  const rawInstallHint =
     typeof rawManifest.install_hint === "string" &&
     rawManifest.install_hint.trim()
-      ? rawManifest.install_hint.trim().slice(0, 240)
-      : undefined;
+      ? rawManifest.install_hint
+      : typeof runtimeBlock?.install_hint === "string"
+        ? runtimeBlock.install_hint
+        : undefined;
+  const installHint = rawInstallHint?.trim()
+    ? rawInstallHint.trim().slice(0, 240)
+    : undefined;
 
   return {
     id,
@@ -609,10 +995,11 @@ export function normalizePluginBundleEntries(
     ...(rawVersion ? { plugin_version: rawVersion.slice(0, 64) } : {}),
     ...(sanitizedIcon ? { icon_svg: sanitizedIcon } : {}),
     ...(description ? { description } : {}),
-    command,
+    ...(command ? { command } : {}),
     ...(args && args.length > 0 ? { args } : {}),
     ...(npmPackage ? { npm_package: npmPackage } : {}),
     ...(installHint ? { install_hint: installHint } : {}),
+    ...(connectors && connectors.length > 0 ? { connectors } : {}),
     ...(docsUrl ? { docs_url: docsUrl } : {}),
     default_enabled:
       typeof rawManifest.default_enabled === "boolean"
@@ -696,17 +1083,42 @@ async function readAllowUnverifiedFlag(
   }
 }
 
+function quoteWindowsCmdArg(value: string): string {
+  return `"${value.replace(/"/gu, '""').replace(/%/gu, "%%")}"`;
+}
+
+function isCuratedDshPackage(npmPackage: string): boolean {
+  return (
+    npmPackage === "@deepseek-ai/dsh" ||
+    npmPackage.startsWith("@deepseek-ai/dsh@")
+  );
+}
+
 function runPackageManagerCommand(
   program: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv,
 ): Promise<{ readonly ok: boolean; readonly stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(program, [...args], {
+    const isWinBatch =
+      process.platform === "win32" && /\.(?:cmd|bat)$/iu.test(program);
+    const spawnProgram = isWinBatch
+      ? env.ComSpec || env.COMSPEC || "cmd.exe"
+      : program;
+    const spawnArgs = isWinBatch
+      ? [
+          "/d",
+          "/s",
+          "/c",
+          `"${[program, ...args].map(quoteWindowsCmdArg).join(" ")}"`,
+        ]
+      : [...args];
+    const child = spawn(spawnProgram, spawnArgs, {
       env,
       stdio: ["ignore", "ignore", "pipe"],
-      shell: process.platform === "win32" && program.endsWith(".cmd"),
+      shell: false,
       windowsHide: true,
+      ...(isWinBatch ? { windowsVerbatimArguments: true } : {}),
     });
     const stderrChunks: Buffer[] = [];
     let settled = false;
@@ -739,19 +1151,29 @@ export function createDefaultNpmPackageProvisioner(options: {
   readonly stateFilePath?: string;
   readonly log?: Logger;
 }): PluginNpmPackageInstaller {
-  return async ({ harnessId, npmPackage, command, pluginDir }) => {
-    if (hasLocalPluginBinary(pluginDir, command)) {
-      return;
-    }
+  return async (context) => {
+    const { harnessId, pluginDir } = context;
+    const requested =
+      context.packages && context.packages.length > 0
+        ? context.packages
+        : [{ npmPackage: context.npmPackage, command: context.command }];
+
     const rawEnv = await options.resolveEnv();
-    if (findCommandOnPath(command, rawEnv)) {
+    const missing = requested.filter(
+      (item) =>
+        !hasLocalPluginBinary(pluginDir, item.command) &&
+        !findCommandOnPath(item.command, rawEnv),
+    );
+    if (missing.length === 0) {
       return;
     }
 
-    const allowScripts =
-      harnessId === "dsh"
-        ? true
-        : await readAllowUnverifiedFlag(options.stateFilePath);
+    const isVerifiedDsh =
+      harnessId === "dsh" &&
+      missing.every((item) => isCuratedDshPackage(item.npmPackage));
+    const allowScripts = isVerifiedDsh
+      ? true
+      : await readAllowUnverifiedFlag(options.stateFilePath);
 
     const childEnv: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(rawEnv)) {
@@ -779,13 +1201,15 @@ export function createDefaultNpmPackageProvisioner(options: {
       childEnv.PATH = pathParts.join(path.delimiter);
     }
 
+    const packageSpecs = missing.map((item) => item.npmPackage);
+    const packageLabel = packageSpecs.join(", ");
     const stageDir = path.join(pluginDir, `.runtime.${randomUUID()}.tmp`);
     await mkdir(stageDir, { recursive: true, mode: 0o700 });
     try {
       const pkgManifest = {
         name: "linger-plugin-runtime",
         private: true,
-        ...(harnessId === "dsh" && allowScripts
+        ...(isVerifiedDsh && allowScripts
           ? {
               pnpm: {
                 onlyBuiltDependencies: [
@@ -803,7 +1227,7 @@ export function createDefaultNpmPackageProvisioner(options: {
         `${JSON.stringify(pkgManifest, null, 2)}\n`,
         { encoding: "utf8", mode: 0o600 },
       );
-      if (harnessId === "dsh" && allowScripts) {
+      if (isVerifiedDsh && allowScripts) {
         const workspaceYaml = [
           "allowBuilds:",
           "  '@deepseek-ai/dsh-subprocess-local': true",
@@ -830,7 +1254,8 @@ export function createDefaultNpmPackageProvisioner(options: {
           "--dir",
           stageDir,
           ...(allowScripts ? [] : ["--ignore-scripts"]),
-          npmPackage,
+          "--",
+          ...packageSpecs,
         ];
         const res = await runPackageManagerCommand(pnpmBin, pnpmArgs, childEnv);
         if (res.ok) {
@@ -848,7 +1273,7 @@ export function createDefaultNpmPackageProvisioner(options: {
         const npmBin = findCommandOnPath("npm", childEnv);
         if (!npmBin) {
           throw new Error(
-            `Node.js/npm was not found on PATH to install ${npmPackage}.`,
+            `Node.js/npm was not found on PATH to install ${packageLabel}.`,
           );
         }
         const npmArgs = [
@@ -859,30 +1284,33 @@ export function createDefaultNpmPackageProvisioner(options: {
           "--no-fund",
           "--loglevel=error",
           ...(allowScripts ? [] : ["--ignore-scripts"]),
-          npmPackage,
+          "--",
+          ...packageSpecs,
         ];
         const res = await runPackageManagerCommand(npmBin, npmArgs, childEnv);
         if (!res.ok) {
           throw new Error(
-            res.stderr || `Failed to install ${npmPackage} with npm.`,
+            res.stderr || `Failed to install ${packageLabel} with npm.`,
           );
         }
       }
 
       const binDir = path.join(stageDir, "node_modules", ".bin");
-      const expectedBins =
-        process.platform === "win32"
-          ? [
-              path.join(binDir, `${command}.cmd`),
-              path.join(binDir, `${command}.exe`),
-              path.join(binDir, command),
-            ]
-          : [path.join(binDir, command)];
-      if (!expectedBins.some((candidate) => existsSync(candidate))) {
-        throw new Error(
-          lastError ||
-            `Package ${npmPackage} did not provide executable "${command}".`,
-        );
+      for (const item of missing) {
+        const expectedBins =
+          process.platform === "win32"
+            ? [
+                path.join(binDir, `${item.command}.cmd`),
+                path.join(binDir, `${item.command}.exe`),
+                path.join(binDir, item.command),
+              ]
+            : [path.join(binDir, item.command)];
+        if (!expectedBins.some((candidate) => existsSync(candidate))) {
+          throw new Error(
+            lastError ||
+              `Package ${item.npmPackage} did not provide executable "${item.command}".`,
+          );
+        }
       }
 
       const targetRuntimeDir = path.join(pluginDir, "runtime");
@@ -890,7 +1318,7 @@ export function createDefaultNpmPackageProvisioner(options: {
       await rename(stageDir, targetRuntimeDir);
       options.log?.info("local_plugin.runtime_provisioned", {
         harness_id: harnessId,
-        npm_package: npmPackage,
+        npm_package: packageLabel,
       });
     } catch (error) {
       await rm(stageDir, { recursive: true, force: true }).catch(
@@ -913,6 +1341,7 @@ export async function importPluginZipArchive(
   }
   const archive = await readFile(zipFilePath);
   const entries = readPluginZipEntries(archive);
+  const bundledSkills = collectBundledSkillFiles(entries);
   const manifest = normalizePluginBundleEntries(entries);
 
   await mkdir(harnessesDir, { recursive: true, mode: 0o700 });
@@ -924,71 +1353,146 @@ export async function importPluginZipArchive(
   if (relative !== manifest.id) {
     throw new Error("Resolved plugin directory escaped harnesses root.");
   }
-  await mkdir(pluginDir, { recursive: true, mode: 0o700 });
+
+  const stagePluginDir = path.join(
+    harnessesDir,
+    `.import-${manifest.id}-${randomUUID()}.tmp`,
+  );
+  await mkdir(stagePluginDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
-    await chmod(pluginDir, 0o700);
+    await chmod(stagePluginDir, 0o700);
   }
 
-  const bundledBins: Array<{ readonly name: string; readonly data: Buffer }> =
-    [];
-  for (const [entryKey, content] of entries) {
-    if (!entryKey.startsWith("bin/")) continue;
-    const subName = entryKey.slice(4);
-    if (!BIN_FILE_NAME_PATTERN.test(subName)) {
-      throw new Error(`Invalid bundled binary filename "${subName}".`);
+  try {
+    const bundledBins: Array<{ readonly name: string; readonly data: Buffer }> =
+      [];
+    for (const [entryKey, content] of entries) {
+      if (!entryKey.startsWith("bin/")) continue;
+      const subName = entryKey.slice(4);
+      if (!BIN_FILE_NAME_PATTERN.test(subName)) {
+        throw new Error(`Invalid bundled binary filename "${subName}".`);
+      }
+      bundledBins.push({ name: subName, data: content });
     }
-    bundledBins.push({ name: subName, data: content });
-  }
-  if (bundledBins.length > 0) {
-    const binDir = path.join(pluginDir, "bin");
-    await mkdir(binDir, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") {
-      await chmod(binDir, 0o700);
-    }
-    for (const binEntry of bundledBins) {
-      const targetBin = path.join(binDir, binEntry.name);
-      await writeFile(targetBin, binEntry.data, { mode: 0o700 });
+    if (bundledBins.length > 0) {
+      const binDir = path.join(stagePluginDir, "bin");
+      await mkdir(binDir, { recursive: true, mode: 0o700 });
       if (process.platform !== "win32") {
-        await chmod(targetBin, 0o700);
+        await chmod(binDir, 0o700);
+      }
+      for (const binEntry of bundledBins) {
+        const targetBin = path.join(binDir, binEntry.name);
+        await writeFile(targetBin, binEntry.data, { mode: 0o700 });
+        if (process.platform !== "win32") {
+          await chmod(targetBin, 0o700);
+        }
       }
     }
-  }
 
-  const manifestPath = path.join(pluginDir, "manifest.json");
-  const hadManifest = existsSync(manifestPath);
-  const tempPath = path.join(pluginDir, `.manifest.${randomUUID()}.json.tmp`);
-  const payload = `${JSON.stringify(manifest, null, 2)}\n`;
-  try {
-    if (
-      manifest.npm_package &&
-      installNpmPackage &&
-      !hasLocalPluginBinary(pluginDir, manifest.command)
-    ) {
-      await installNpmPackage({
-        harnessId: manifest.id,
-        npmPackage: manifest.npm_package,
-        command: manifest.command,
-        pluginDir,
-      });
+    if (bundledSkills.size > 0) {
+      const skillsDir = path.join(stagePluginDir, "skills");
+      await mkdir(skillsDir, { recursive: true, mode: 0o700 });
+      if (process.platform !== "win32") {
+        await chmod(skillsDir, 0o700);
+      }
+      for (const [skillName, skillFiles] of bundledSkills) {
+        const targetSkillDir = path.join(skillsDir, skillName);
+        await mkdir(targetSkillDir, { recursive: true, mode: 0o700 });
+        if (process.platform !== "win32") {
+          await chmod(targetSkillDir, 0o700);
+        }
+        for (const [relPath, content] of skillFiles) {
+          const destFile = path.join(targetSkillDir, ...relPath.split("/"));
+          const relCheck = path.relative(targetSkillDir, destFile);
+          if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+            throw new Error(
+              `Bundled skill file "${relPath}" escaped skill root.`,
+            );
+          }
+          await mkdir(path.dirname(destFile), {
+            recursive: true,
+            mode: 0o700,
+          });
+          const fileMode = relPath.startsWith("scripts/") ? 0o700 : 0o600;
+          await writeFile(destFile, content, { mode: fileMode });
+          if (process.platform !== "win32") {
+            await chmod(destFile, fileMode);
+          }
+        }
+      }
     }
-    await writeFile(tempPath, payload, { encoding: "utf8", mode: 0o600 });
+
+    if (installNpmPackage) {
+      const packagesToInstall: PluginNpmPackageItem[] = [];
+      if (manifest.command && manifest.npm_package) {
+        packagesToInstall.push({
+          npmPackage: manifest.npm_package,
+          command: manifest.command,
+        });
+      }
+      for (const conn of manifest.connectors ?? []) {
+        if (
+          conn.transport === "stdio" &&
+          conn.command &&
+          conn.npm_package &&
+          !packagesToInstall.some((p) => p.npmPackage === conn.npm_package)
+        ) {
+          packagesToInstall.push({
+            npmPackage: conn.npm_package,
+            command: conn.command,
+          });
+        }
+      }
+      const missingPackages = packagesToInstall.filter(
+        (item) => !hasLocalPluginBinary(stagePluginDir, item.command),
+      );
+      if (missingPackages.length > 0) {
+        await installNpmPackage({
+          harnessId: manifest.id,
+          npmPackage: missingPackages[0]!.npmPackage,
+          command: missingPackages[0]!.command,
+          packages: missingPackages,
+          pluginDir: stagePluginDir,
+        });
+      }
+    }
+
+    const stagedManifestPath = path.join(stagePluginDir, "manifest.json");
+    await writeFile(
+      stagedManifestPath,
+      `${JSON.stringify(manifest, null, 2)}\n`,
+      { encoding: "utf8", mode: 0o600 },
+    );
     if (process.platform !== "win32") {
-      await chmod(tempPath, 0o600);
+      await chmod(stagedManifestPath, 0o600);
     }
-    await rename(tempPath, manifestPath);
-    if (process.platform !== "win32") {
-      await chmod(manifestPath, 0o600);
+
+    if (existsSync(pluginDir)) {
+      const backupDir = path.join(
+        harnessesDir,
+        `.backup-${manifest.id}-${randomUUID()}.tmp`,
+      );
+      await rename(pluginDir, backupDir);
+      try {
+        await rename(stagePluginDir, pluginDir);
+      } catch (swapError) {
+        await rename(backupDir, pluginDir).catch(() => undefined);
+        throw swapError;
+      }
+      await rm(backupDir, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    } else {
+      await rename(stagePluginDir, pluginDir);
     }
+
     if (protect) {
       await protect([harnessesDir, pluginDir]);
     }
   } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => undefined);
-    if (!hadManifest) {
-      await rm(pluginDir, { recursive: true, force: true }).catch(
-        () => undefined,
-      );
-    }
+    await rm(stagePluginDir, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
     throw error;
   }
 

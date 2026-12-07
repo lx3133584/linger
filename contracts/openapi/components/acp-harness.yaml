@@ -54,6 +54,67 @@ components:
         placeholder:
           type: string
           maxLength: 160
+    AcpPluginCapability:
+      description: Product capability aspect provided by a local plugin bundle.
+      type: string
+      enum: [runtime, connector, skill]
+      x-enum-varnames:
+        - AcpPluginCapabilityRuntime
+        - AcpPluginCapabilityConnector
+        - AcpPluginCapabilitySkill
+    AcpPluginSkill:
+      description: Metadata of one Agent Skill bundled inside a local plugin.
+      type: object
+      additionalProperties: false
+      required: [name, description]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        description:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        has_scripts:
+          type: boolean
+    AcpPluginConnectorTransport:
+      description: Transport used by a plugin MCP connector.
+      type: string
+      enum: [stdio, http]
+      x-enum-varnames:
+        - AcpPluginConnectorTransportStdio
+        - AcpPluginConnectorTransportHTTP
+    AcpPluginConnector:
+      description: Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+      type: object
+      additionalProperties: false
+      required: [id, name, transport, status, tool_names]
+      properties:
+        id:
+          $ref: "#/components/schemas/AcpHarnessId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 280
+        transport:
+          $ref: "#/components/schemas/AcpPluginConnectorTransport"
+        status:
+          $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticStatus"
+        tool_names:
+          type: array
+          maxItems: 128
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        message:
+          type: string
+          maxLength: 512
     LocalComputerAcpHarness:
       description: >-
         Redacted status and discovered model catalog of one external ACP 1.0 CLI
@@ -99,7 +160,7 @@ components:
           maxLength: 64
         icon_svg:
           type: string
-          maxLength: 8192
+          maxLength: 16384
         uninstalled:
           type: boolean
         allow_unverified:
@@ -127,6 +188,22 @@ components:
           maxItems: 100
           items:
             $ref: "./domain.yaml#/components/schemas/AgentModel"
+        capabilities:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/AcpPluginCapability"
+        skills:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/AcpPluginSkill"
+        connectors:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/AcpPluginConnector"
         error_code:
           $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticErrorCode"
         message:

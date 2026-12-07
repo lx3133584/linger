@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/acpharness"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -22,6 +23,18 @@ const serviceFeatureAcpHarnesses = "acp_harnesses"
 // harnesses on this Computer.
 type AcpHarnessManager interface {
 	Configure(ctx context.Context, input acpharness.ConfigureInput) (wire.AcpHarnessDiagnostic, error)
+}
+
+type acpConnectorBinder interface {
+	HasActiveConnectors() bool
+	BindMCPConnectors(ctx context.Context, identity mcpproxy.OperationIdentity, set *mcpproxy.Set) error
+}
+
+func (d *Daemon) hasActivePluginConnectors() bool {
+	if binder, ok := d.acpHarness.(acpConnectorBinder); ok {
+		return binder.HasActiveConnectors()
+	}
+	return false
 }
 
 func (d *Daemon) handleAcpHarnessCommand(ctx context.Context, stream transport.Stream, command protocol.Command) error {

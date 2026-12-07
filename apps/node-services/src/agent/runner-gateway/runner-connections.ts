@@ -360,11 +360,22 @@ export class RunnerConnections {
         registrations,
       });
       this.armHeartbeat(connection);
+      const resolvedPlacements = this.owners
+        .lifecycle()
+        .connectionPlacements(connection.runnerId, placements);
+      const deferredAcpIdentities = !hello.runtimes.includes("acp")
+        ? placements
+            .filter((placement) => placement.runtimeType === "acp")
+            .map((placement) => ({
+              computerId: connection.runnerId,
+              tenantId: placement.tenantId,
+              agentId: placement.agentId,
+            }))
+        : undefined;
       await connection.agentRunnerReconciliation.start(
-        this.owners
-          .lifecycle()
-          .connectionPlacements(connection.runnerId, placements),
+        resolvedPlacements,
         hello.agent_runners,
+        deferredAcpIdentities,
       );
       return this.#connectionHandle(connection);
     } catch (error) {

@@ -100,7 +100,7 @@ export const LOCAL_RUNTIME_TRAITS: Readonly<
     supportsIdleCompaction: false,
     supportsModelInvoke: false,
     supportsDetachedHistory: false,
-    supportsTurnSteering: true,
+    supportsTurnSteering: false,
   },
 };
 
@@ -234,7 +234,7 @@ export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 
 // The first release that understands `acp_harnesses` and decodes
 // `execute:acp_harness` on the Runner Gateway.
-export const FIRST_ACP_HARNESS_COMPUTER_VERSION = "0.75.0";
+export const FIRST_ACP_HARNESS_COMPUTER_VERSION = "0.77.0";
 
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 

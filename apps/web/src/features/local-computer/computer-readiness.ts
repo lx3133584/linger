@@ -71,7 +71,7 @@ export function appStatus(
 // cannot change that; only updating Linger there can.
 const firstComputerVersion: Partial<Record<TeamHubLocalRuntimeType, string>> = {
   antigravity: "0.56.0",
-  acp: "0.75.0",
+  acp: "0.77.0",
 };
 
 /** Whether the Computer's Linger can run the app once it is installed. */

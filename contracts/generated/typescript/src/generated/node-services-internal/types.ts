@@ -2197,6 +2197,32 @@ export interface components {
       /** @description The model the Runtime runs when none is selected. */
       is_default?: boolean;
     };
+    /**
+     * @description Product capability aspect provided by a local plugin bundle.
+     * @enum {string}
+     */
+    AcpPluginCapability: "runtime" | "connector" | "skill";
+    /** @description Metadata of one Agent Skill bundled inside a local plugin. */
+    AcpPluginSkill: {
+      name: string;
+      description: string;
+      has_scripts?: boolean;
+    };
+    /**
+     * @description Transport used by a plugin MCP connector.
+     * @enum {string}
+     */
+    AcpPluginConnectorTransport: "stdio" | "http";
+    /** @description Redacted status and discovered MCP tools of one connector bundled in a local plugin. */
+    AcpPluginConnector: {
+      id: components["schemas"]["AcpHarnessId"];
+      name: string;
+      description?: string;
+      transport: components["schemas"]["AcpPluginConnectorTransport"];
+      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      tool_names: string[];
+      message?: string;
+    };
     /** @enum {string} */
     LocalRuntimeDiagnosticErrorCode:
       | "RUNTIME_NOT_INSTALLED"
@@ -2224,6 +2250,9 @@ export interface components {
       allowed_env: components["schemas"]["AcpHarnessEnvKeySpec"][];
       configured_env_keys: string[];
       models: components["schemas"]["AgentModel"][];
+      capabilities?: components["schemas"]["AcpPluginCapability"][];
+      skills?: components["schemas"]["AcpPluginSkill"][];
+      connectors?: components["schemas"]["AcpPluginConnector"][];
       error_code?: components["schemas"]["LocalRuntimeDiagnosticErrorCode"];
       message?: string;
     };

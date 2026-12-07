@@ -111,7 +111,9 @@ func (d *Daemon) connectionHello(ctx context.Context, deviceIdentity transport.I
 	// published right after welcome when the service advertises support.
 	helloDiagnostics, _ := filterLegacyReasoningEffortsJSON(runtimeDiagnostics)
 	registrations := d.enabledRegistrationObservations(mergeRegistrationObservations(runtimeObservations, registrationObservations(knownRegistrations)))
-	runtimes, helloDiagnostics, registrations = filterAcpForLegacyHello(runtimes, helloDiagnostics, registrations)
+	if !hasAssignedOrActiveACP(assignedRunners, activeOperations) {
+		runtimes, helloDiagnostics, registrations = filterAcpForLegacyHello(runtimes, helloDiagnostics, registrations)
+	}
 	helloRev = d.advanceDiagnosticsRevisionAbove(registrations, snapshotRev)
 	hello = transport.Hello{
 		ProtocolVersion:    d.protocolVersion,
@@ -877,6 +879,33 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 		d.sentDiagnosticsRevision = max(d.sentDiagnosticsRevision, latestRev)
 	}
 	return nil
+}
+
+func hasAssignedOrActiveACP(assigned []assignment.Record, activeOperations json.RawMessage) bool {
+	for _, record := range assigned {
+		if len(record.Runtime) == 0 {
+			continue
+		}
+		var rt struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(record.Runtime, &rt) == nil && rt.Type == "acp" {
+			return true
+		}
+	}
+	if len(activeOperations) > 0 {
+		var ops []struct {
+			RuntimeType string `json:"runtime_type"`
+		}
+		if json.Unmarshal(activeOperations, &ops) == nil {
+			for _, op := range ops {
+				if op.RuntimeType == "acp" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func filterAcpForLegacyHello(

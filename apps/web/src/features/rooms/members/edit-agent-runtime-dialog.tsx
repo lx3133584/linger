@@ -1,6 +1,6 @@
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import {
   AcpPluginLogo,
+  hasAcpRuntimeCapability,
   resolveAgentAcpHarness,
   stripHarnessPrefixFromModelLabel,
 } from "@/features/local-computer/acp-harness-brand";
@@ -99,6 +100,7 @@ export function EditAgentRuntimeDialog({
 }) {
   const t = useT();
   const formId = useId();
+  const [selectedAcpHarnessId, setSelectedAcpHarnessId] = useState("");
   const computers = useQuery({
     queryFn: () => client.listTenantLocalComputers(tenantId),
     queryKey: localComputersQueryKey(tenantId),
@@ -109,11 +111,15 @@ export function EditAgentRuntimeDialog({
   const { computer, grant, localReady, model, moving, runtime, target } =
     selection;
   const enabledAcpHarnesses = (computer?.acp_harnesses ?? []).filter(
-    (item) => item.enabled,
+    (item) => item.enabled && hasAcpRuntimeCapability(item),
   );
+  const explicitAcpHarness = selectedAcpHarnessId
+    ? enabledAcpHarnesses.find((item) => item.id === selectedAcpHarnessId)
+    : undefined;
   const activeAcpHarness =
     selection.runtimeType === "acp"
-      ? (resolveAgentAcpHarness(computer, "acp", model) ??
+      ? (explicitAcpHarness ??
+        resolveAgentAcpHarness(computer, "acp", model) ??
         enabledAcpHarnesses[0])
       : undefined;
   const effectiveRuntime =
@@ -134,7 +140,15 @@ export function EditAgentRuntimeDialog({
           item.id.startsWith(`${activeAcpHarness.id}/`),
         )
       : selection.modelOptions;
-  const modelIsAvailable = Boolean(selection.selectedModel);
+  const effectiveModelValue =
+    activeAcpHarness && !model.startsWith(`${activeAcpHarness.id}/`)
+      ? ""
+      : model;
+  const modelIsAvailable = Boolean(
+    selection.selectedModel &&
+    (!activeAcpHarness ||
+      selection.selectedModel.id.startsWith(`${activeAcpHarness.id}/`)),
+  );
   const piAuthRequiredOnComputer = Boolean(
     computer?.runtimes.some(
       (item) => item.type === "pi" && item.status === "authentication_required",
@@ -262,7 +276,10 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.computerLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.computer)}
-            onValueChange={selection.selectComputer}
+            onValueChange={(nextComputerId) => {
+              setSelectedAcpHarnessId("");
+              selection.selectComputer(nextComputerId);
+            }}
             placeholder={t(agentRuntimeMessages.chooseComputer)}
             value={selection.computerId}
           >
@@ -292,6 +309,7 @@ export function EditAgentRuntimeDialog({
             onValueChange={(value) => {
               if (value.startsWith("acp:")) {
                 const nextHarnessId = value.slice(4);
+                setSelectedAcpHarnessId(nextHarnessId);
                 const nextHarness = enabledAcpHarnesses.find(
                   (item) => item.id === nextHarnessId,
                 );
@@ -301,6 +319,7 @@ export function EditAgentRuntimeDialog({
                 }
                 return;
               }
+              setSelectedAcpHarnessId("");
               selection.selectRuntime(value as TeamHubLocalRuntimeType);
             }}
             placeholder={t(agentRuntimeMessages.chooseRuntime)}
@@ -384,14 +403,14 @@ export function EditAgentRuntimeDialog({
             label={t(agentRuntimeMessages.model)}
             onValueChange={selection.selectModel}
             placeholder={t(agentRuntimeMessages.noModels)}
-            value={model}
+            value={effectiveModelValue}
           >
             {/* Until the computers load, the saved model is shown as it is;
                 only a loaded catalog that lacks it marks it unavailable. */}
-            {model && !modelIsAvailable ? (
-              <SelectItem disabled value={model}>
+            {effectiveModelValue && !modelIsAvailable ? (
+              <SelectItem disabled value={effectiveModelValue}>
                 {loading
-                  ? model
+                  ? effectiveModelValue
                   : t(agentRuntimeMessages.unavailableOption, {
                       name: unavailableModelLabel,
                     })}

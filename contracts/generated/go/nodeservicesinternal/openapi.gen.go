@@ -44,6 +44,45 @@ func (e AcpHarnessSource) Valid() bool {
 	}
 }
 
+// Defines values for AcpPluginCapability.
+const (
+	AcpPluginCapabilityConnector AcpPluginCapability = "connector"
+	AcpPluginCapabilityRuntime   AcpPluginCapability = "runtime"
+	AcpPluginCapabilitySkill     AcpPluginCapability = "skill"
+)
+
+// Valid indicates whether the value is a known member of the AcpPluginCapability enum.
+func (e AcpPluginCapability) Valid() bool {
+	switch e {
+	case AcpPluginCapabilityConnector:
+		return true
+	case AcpPluginCapabilityRuntime:
+		return true
+	case AcpPluginCapabilitySkill:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AcpPluginConnectorTransport.
+const (
+	AcpPluginConnectorTransportHTTP  AcpPluginConnectorTransport = "http"
+	AcpPluginConnectorTransportStdio AcpPluginConnectorTransport = "stdio"
+)
+
+// Valid indicates whether the value is a known member of the AcpPluginConnectorTransport enum.
+func (e AcpPluginConnectorTransport) Valid() bool {
+	switch e {
+	case AcpPluginConnectorTransportHTTP:
+		return true
+	case AcpPluginConnectorTransportStdio:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentDebugHistoryInstructionsSource.
 const (
 	AgentDebugHistoryInstructionsSourceAntigravityTranscript AgentDebugHistoryInstructionsSource = "antigravity_transcript"
@@ -2057,6 +2096,34 @@ type AcpHarnessId = string
 // AcpHarnessSource Where the Computer loaded this executable harness definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/harnesses/). Executable commands never come from the network.
 type AcpHarnessSource string
 
+// AcpPluginCapability Product capability aspect provided by a local plugin bundle.
+type AcpPluginCapability string
+
+// AcpPluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+type AcpPluginConnector struct {
+	Description *string `json:"description,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered ACP 1.0 CLI harness.
+	Id        AcpHarnessId                 `json:"id"`
+	Message   *string                      `json:"message,omitempty"`
+	Name      string                       `json:"name"`
+	Status    LocalRuntimeDiagnosticStatus `json:"status"`
+	ToolNames []string                     `json:"tool_names"`
+
+	// Transport Transport used by a plugin MCP connector.
+	Transport AcpPluginConnectorTransport `json:"transport"`
+}
+
+// AcpPluginConnectorTransport Transport used by a plugin MCP connector.
+type AcpPluginConnectorTransport string
+
+// AcpPluginSkill Metadata of one Agent Skill bundled inside a local plugin.
+type AcpPluginSkill struct {
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+	Name        string `json:"name"`
+}
+
 // AgentDebugHistoryInstructionBlock defines model for AgentDebugHistoryInstructionBlock.
 type AgentDebugHistoryInstructionBlock struct {
 	ContentOrdinal *int   `json:"content_ordinal,omitempty"`
@@ -2794,7 +2861,9 @@ type LocalAsrTranscribeSegment struct {
 type LocalComputerAcpHarness struct {
 	AllowUnverified   *bool                            `json:"allow_unverified,omitempty"`
 	AllowedEnv        []AcpHarnessEnvKeySpec           `json:"allowed_env"`
+	Capabilities      *[]AcpPluginCapability           `json:"capabilities,omitempty"`
 	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]AcpPluginConnector            `json:"connectors,omitempty"`
 	Description       *string                          `json:"description,omitempty"`
 	DocsUrl           *string                          `json:"docs_url,omitempty"`
 	Enabled           bool                             `json:"enabled"`
@@ -2802,13 +2871,14 @@ type LocalComputerAcpHarness struct {
 	IconSvg           *string                          `json:"icon_svg,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered ACP 1.0 CLI harness.
-	Id            AcpHarnessId `json:"id"`
-	InstallHint   *string      `json:"install_hint,omitempty"`
-	Installed     bool         `json:"installed"`
-	Message       *string      `json:"message,omitempty"`
-	Models        []AgentModel `json:"models"`
-	Name          string       `json:"name"`
-	PluginVersion *string      `json:"plugin_version,omitempty"`
+	Id            AcpHarnessId      `json:"id"`
+	InstallHint   *string           `json:"install_hint,omitempty"`
+	Installed     bool              `json:"installed"`
+	Message       *string           `json:"message,omitempty"`
+	Models        []AgentModel      `json:"models"`
+	Name          string            `json:"name"`
+	PluginVersion *string           `json:"plugin_version,omitempty"`
+	Skills        *[]AcpPluginSkill `json:"skills,omitempty"`
 
 	// Source Where the Computer loaded this executable harness definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/harnesses/). Executable commands never come from the network.
 	Source      AcpHarnessSource             `json:"source"`

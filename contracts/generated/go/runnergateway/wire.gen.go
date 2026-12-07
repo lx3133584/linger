@@ -271,6 +271,38 @@ func (AcpHarnessEnvKeySpec) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a AcpHarnessEnvKeySpec must carry.
 func (AcpHarnessEnvKeySpec) RequiredFields() []string { return []string{"key", "label", "secret"} }
 
+// AcpPluginSkill mirrors the AcpPluginSkill schema shape.
+type AcpPluginSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a AcpPluginSkill.
+func (AcpPluginSkill) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a AcpPluginSkill must carry.
+func (AcpPluginSkill) RequiredFields() []string { return []string{"name", "description"} }
+
+// AcpPluginConnector mirrors the AcpPluginConnector schema shape.
+type AcpPluginConnector struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Transport   string   `json:"transport"`
+	Status      string   `json:"status"`
+	ToolNames   []string `json:"tool_names"`
+	Message     string   `json:"message,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a AcpPluginConnector.
+func (AcpPluginConnector) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a AcpPluginConnector must carry.
+func (AcpPluginConnector) RequiredFields() []string {
+	return []string{"id", "name", "transport", "status", "tool_names"}
+}
+
 // AcpHarnessDiagnosticError mirrors the AcpHarnessDiagnosticError schema shape.
 type AcpHarnessDiagnosticError struct {
 	Code    string `json:"code"`
@@ -302,6 +334,9 @@ type AcpHarnessDiagnostic struct {
 	AllowedEnv        []AcpHarnessEnvKeySpec     `json:"allowed_env"`
 	ConfiguredEnvKeys []string                   `json:"configured_env_keys"`
 	Models            []RuntimeModel             `json:"models"`
+	Capabilities      []string                   `json:"capabilities,omitempty"`
+	Skills            []AcpPluginSkill           `json:"skills,omitempty"`
+	Connectors        []AcpPluginConnector       `json:"connectors,omitempty"`
 	Error             *AcpHarnessDiagnosticError `json:"error,omitempty"`
 }
 

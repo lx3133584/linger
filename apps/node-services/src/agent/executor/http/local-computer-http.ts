@@ -833,6 +833,15 @@ const projectAcpHarnessDiagnostic = (
       : {}),
     ...(model.is_default ? { is_default: true } : {}),
   })),
+  ...(harness.capabilities && harness.capabilities.length > 0
+    ? { capabilities: harness.capabilities }
+    : {}),
+  ...(harness.skills && harness.skills.length > 0
+    ? { skills: harness.skills }
+    : {}),
+  ...(harness.connectors && harness.connectors.length > 0
+    ? { connectors: harness.connectors }
+    : {}),
   ...(harness.install_hint ? { install_hint: harness.install_hint } : {}),
   ...(harness.docs_url ? { docs_url: harness.docs_url } : {}),
 });

@@ -5062,6 +5062,32 @@ export interface components {
       required?: boolean;
       placeholder?: string;
     };
+    /**
+     * @description Product capability aspect provided by a local plugin bundle.
+     * @enum {string}
+     */
+    AcpPluginCapability: "runtime" | "connector" | "skill";
+    /** @description Metadata of one Agent Skill bundled inside a local plugin. */
+    AcpPluginSkill: {
+      name: string;
+      description: string;
+      has_scripts?: boolean;
+    };
+    /**
+     * @description Transport used by a plugin MCP connector.
+     * @enum {string}
+     */
+    AcpPluginConnectorTransport: "stdio" | "http";
+    /** @description Redacted status and discovered MCP tools of one connector bundled in a local plugin. */
+    AcpPluginConnector: {
+      id: components["schemas"]["AcpHarnessId"];
+      name: string;
+      description?: string;
+      transport: components["schemas"]["AcpPluginConnectorTransport"];
+      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      tool_names: string[];
+      message?: string;
+    };
     /** @description Redacted status and discovered model catalog of one external ACP 1.0 CLI harness on a Local Computer. Secret values and executable argv are never included. */
     LocalComputerAcpHarness: {
       id: components["schemas"]["AcpHarnessId"];
@@ -5081,6 +5107,9 @@ export interface components {
       allowed_env: components["schemas"]["AcpHarnessEnvKeySpec"][];
       configured_env_keys: string[];
       models: components["schemas"]["AgentModel"][];
+      capabilities?: components["schemas"]["AcpPluginCapability"][];
+      skills?: components["schemas"]["AcpPluginSkill"][];
+      connectors?: components["schemas"]["AcpPluginConnector"][];
       error_code?: components["schemas"]["LocalRuntimeDiagnosticErrorCode"];
       message?: string;
     };

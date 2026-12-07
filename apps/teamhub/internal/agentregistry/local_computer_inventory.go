@@ -50,6 +50,9 @@ type storedAcpHarnessDiagnostic struct {
 		DefaultReasoningEffort string   `json:"default_reasoning_effort"`
 		IsDefault              bool     `json:"is_default"`
 	} `json:"models"`
+	Capabilities []httpapi.AcpPluginCapability `json:"capabilities"`
+	Skills       []httpapi.AcpPluginSkill      `json:"skills"`
+	Connectors   []httpapi.AcpPluginConnector  `json:"connectors"`
 }
 
 type storedRuntimeDiagnostic struct {
@@ -316,6 +319,42 @@ func projectAcpHarnesses(stored []storedAcpHarnessDiagnostic) []httpapi.LocalCom
 		if item.DocsURL != "" {
 			docs := item.DocsURL
 			projected.DocsUrl = &docs
+		}
+		if len(item.Capabilities) > 0 {
+			caps := make([]httpapi.AcpPluginCapability, 0, len(item.Capabilities))
+			for _, c := range item.Capabilities {
+				if c.Valid() && !slices.Contains(caps, c) {
+					caps = append(caps, c)
+				}
+			}
+			if len(caps) > 0 {
+				projected.Capabilities = &caps
+			}
+		}
+		if len(item.Skills) > 0 {
+			skills := make([]httpapi.AcpPluginSkill, 0, min(len(item.Skills), 32))
+			for _, sk := range item.Skills {
+				if sk.Name != "" && sk.Description != "" {
+					skills = append(skills, sk)
+				}
+			}
+			if len(skills) > 0 {
+				projected.Skills = &skills
+			}
+		}
+		if len(item.Connectors) > 0 {
+			connectors := make([]httpapi.AcpPluginConnector, 0, min(len(item.Connectors), 16))
+			for _, cn := range item.Connectors {
+				if cn.Id != "" && cn.Name != "" && cn.Status.Valid() && cn.Transport.Valid() {
+					if cn.ToolNames == nil {
+						cn.ToolNames = []string{}
+					}
+					connectors = append(connectors, cn)
+				}
+			}
+			if len(connectors) > 0 {
+				projected.Connectors = &connectors
+			}
 		}
 		if item.Error != nil {
 			code := httpapi.LocalRuntimeDiagnosticErrorCode(item.Error.Code)

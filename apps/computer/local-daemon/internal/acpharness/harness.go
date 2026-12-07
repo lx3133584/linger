@@ -67,7 +67,7 @@ const (
 var (
 	harnessIDPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	envKeyPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	npmPackagePattern = regexp.MustCompile(`^(?:@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-zA-Z0-9.+_-]{1,64})?$`)
+	npmPackagePattern = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*(?:@[a-zA-Z0-9.+_-]{1,64})?$`)
 	reservedIDs       = map[string]bool{
 		"codex":              true,
 		"claude":             true,
@@ -162,7 +162,16 @@ type EnvKeySpec struct {
 	Placeholder string `json:"placeholder,omitempty" yaml:"placeholder,omitempty"`
 }
 
-// Spec is a locally trusted executable ACP 1.0 harness definition.
+// RuntimeManifestSpec allows an optional nested `runtime:` block in plugin manifests.
+type RuntimeManifestSpec struct {
+	Command     string   `json:"command,omitempty" yaml:"command,omitempty"`
+	Args        []string `json:"args,omitempty" yaml:"args,omitempty"`
+	NPMPackage  string   `json:"npm_package,omitempty" yaml:"npm_package,omitempty"`
+	InstallHint string   `json:"install_hint,omitempty" yaml:"install_hint,omitempty"`
+}
+
+// Spec is a locally trusted plugin definition providing an ACP 1.0 runtime,
+// MCP connectors, and/or Agent Skills.
 type Spec struct {
 	ID                 string                           `json:"id" yaml:"id"`
 	Name               string                           `json:"name" yaml:"name"`
@@ -170,10 +179,13 @@ type Spec struct {
 	IconSVG            string                           `json:"icon_svg,omitempty" yaml:"icon_svg,omitempty"`
 	Description        string                           `json:"description,omitempty" yaml:"description,omitempty"`
 	Source             string                           `json:"-" yaml:"-"`
-	Command            string                           `json:"command" yaml:"command"`
+	Command            string                           `json:"command,omitempty" yaml:"command,omitempty"`
 	Args               []string                         `json:"args,omitempty" yaml:"args,omitempty"`
 	NPMPackage         string                           `json:"npm_package,omitempty" yaml:"npm_package,omitempty"`
 	InstallHint        string                           `json:"install_hint,omitempty" yaml:"install_hint,omitempty"`
+	Runtime            *RuntimeManifestSpec             `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	Connectors         []ConnectorSpec                  `json:"connectors,omitempty" yaml:"connectors,omitempty"`
+	Skills             []SkillSpec                      `json:"-" yaml:"-"`
 	DocsURL            string                           `json:"docs_url,omitempty" yaml:"docs_url,omitempty"`
 	DefaultEnabled     bool                             `json:"default_enabled,omitempty" yaml:"default_enabled,omitempty"`
 	AllowedEnv         []EnvKeySpec                     `json:"allowed_env,omitempty" yaml:"allowed_env,omitempty"`
@@ -249,10 +261,13 @@ type Manager struct {
 	probeTimeout time.Duration
 	onChanged    func(context.Context)
 
-	writeMu sync.Mutex
-	cacheMu sync.Mutex
-	cache   map[probeCacheKey]cachedProbe
-	active  map[string]resolvedHarness
+	writeMu            sync.Mutex
+	skillsMu           sync.Mutex
+	activeSkillDigests map[string]string
+	cacheMu            sync.Mutex
+	cache              map[probeCacheKey]cachedProbe
+	connectorCache     map[connectorProbeKey]cachedConnectorProbe
+	active             map[string]resolvedHarness
 }
 
 type resolvedHarness struct {
@@ -262,6 +277,7 @@ type resolvedHarness struct {
 	executablePath string
 	entryPath      string
 	env            map[string]string
+	connectors     []resolvedConnector
 	diagnostic     wire.AcpHarnessDiagnostic
 }
 
@@ -283,14 +299,16 @@ func NewManager(opts Options) *Manager {
 		}
 	}
 	return &Manager{
-		stateDir:     strings.TrimSpace(opts.StateDirectory),
-		harnessesDir: harnessesDir,
-		tempBase:     strings.TrimSpace(opts.TempBase),
-		baseEnvFn:    opts.Environment,
-		probeTimeout: timeout,
-		onChanged:    opts.OnChanged,
-		cache:        map[probeCacheKey]cachedProbe{},
-		active:       map[string]resolvedHarness{},
+		stateDir:           strings.TrimSpace(opts.StateDirectory),
+		harnessesDir:       harnessesDir,
+		tempBase:           strings.TrimSpace(opts.TempBase),
+		baseEnvFn:          opts.Environment,
+		probeTimeout:       timeout,
+		onChanged:          opts.OnChanged,
+		activeSkillDigests: map[string]string{},
+		cache:              map[probeCacheKey]cachedProbe{},
+		connectorCache:     map[connectorProbeKey]cachedConnectorProbe{},
+		active:             map[string]resolvedHarness{},
 	}
 }
 
@@ -473,7 +491,7 @@ func LoadLocalManifests(dir string) []Spec {
 	}
 	seen := map[string]bool{}
 	var out []Spec
-	loadOne := func(manifestPath, iconFallbackPath string) {
+	loadOne := func(manifestPath, iconFallbackPath, pluginSubDir string) {
 		data, readErr := privatefs.ReadFile(manifestPath, maxManifestBytes)
 		if readErr != nil {
 			slog.Warn("acp_harness.manifest_rejected", "path", manifestPath, "reason", "not_private_or_unreadable")
@@ -488,6 +506,9 @@ func LoadLocalManifests(dir string) []Spec {
 			if iconBytes, iconErr := privatefs.ReadFile(iconFallbackPath, maxIconSVGBytes); iconErr == nil {
 				spec.IconSVG = string(iconBytes)
 			}
+		}
+		if pluginSubDir != "" {
+			spec.Skills = discoverPluginSkills(pluginSubDir)
 		}
 		normalized, valid := normalizeLocalSpec(spec, builtins, seen)
 		if !valid {
@@ -506,7 +527,7 @@ func LoadLocalManifests(dir string) []Spec {
 			for _, candidate := range []string{"manifest.json", "manifest.yaml", "manifest.yml"} {
 				manifestPath := filepath.Join(subDir, candidate)
 				if info, statErr := os.Lstat(manifestPath); statErr == nil && info.Mode().IsRegular() {
-					loadOne(manifestPath, filepath.Join(subDir, "icon.svg"))
+					loadOne(manifestPath, filepath.Join(subDir, "icon.svg"), subDir)
 					break
 				}
 			}
@@ -516,13 +537,27 @@ func LoadLocalManifests(dir string) []Spec {
 		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
 			continue
 		}
-		loadOne(filepath.Join(dir, entry.Name()), "")
+		loadOne(filepath.Join(dir, entry.Name()), "", "")
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
 func normalizeLocalSpec(spec Spec, builtins map[string]Spec, seen map[string]bool) (Spec, bool) {
+	if spec.Runtime != nil && strings.TrimSpace(spec.Command) == "" {
+		spec.Command = spec.Runtime.Command
+		if len(spec.Args) == 0 {
+			spec.Args = spec.Runtime.Args
+		}
+		if spec.NPMPackage == "" {
+			spec.NPMPackage = spec.Runtime.NPMPackage
+		}
+		if spec.InstallHint == "" {
+			spec.InstallHint = spec.Runtime.InstallHint
+		}
+	}
+	spec.Runtime = nil
+
 	spec.ID = strings.TrimSpace(spec.ID)
 	spec.Name = strings.TrimSpace(spec.Name)
 	spec.PluginVersion = clipString(strings.TrimSpace(spec.PluginVersion), 64)
@@ -537,7 +572,16 @@ func normalizeLocalSpec(spec Spec, builtins map[string]Spec, seen map[string]boo
 	if spec.NPMPackage != "" && !npmPackagePattern.MatchString(spec.NPMPackage) {
 		return Spec{}, false
 	}
+	cleanedConnectors, connOK := normalizeConnectorSpecs(spec.Connectors)
+	if !connOK {
+		return Spec{}, false
+	}
+	spec.Connectors = cleanedConnectors
+
 	if builtin, isBuiltin := builtins[spec.ID]; isBuiltin {
+		if len(spec.Skills) > 0 || len(spec.Connectors) > 0 {
+			return Spec{}, false
+		}
 		if spec.Command != builtin.Command || !slices.Equal(spec.Args, builtin.Args) {
 			return Spec{}, false
 		}
@@ -573,21 +617,34 @@ func normalizeLocalSpec(spec Spec, builtins map[string]Spec, seen map[string]boo
 		merged.Source = "builtin"
 		return merged, true
 	}
-	if spec.Name == "" || len(spec.Name) > 120 || spec.Command == "" || strings.ContainsRune(spec.Command, '\x00') {
+	if spec.Name == "" || len(spec.Name) > 120 {
 		return Spec{}, false
 	}
-	// Command must be either a bare executable name (resolved on PATH) or an
-	// explicit absolute path; relative paths with directory traversal are refused.
-	if !filepath.IsAbs(spec.Command) && (strings.ContainsRune(spec.Command, '/') || strings.ContainsRune(spec.Command, '\\')) {
+	if spec.Command == "" && len(spec.Skills) == 0 && len(spec.Connectors) == 0 {
 		return Spec{}, false
 	}
-	if len(spec.Args) > 16 || len(spec.AllowedEnv) > 16 {
-		return Spec{}, false
-	}
-	for _, arg := range spec.Args {
-		if strings.ContainsRune(arg, '\x00') || len(arg) > 512 {
+	if spec.Command != "" {
+		if strings.ContainsRune(spec.Command, '\x00') {
 			return Spec{}, false
 		}
+		// Command must be either a bare executable name (resolved on PATH) or an
+		// explicit absolute path; relative paths with directory traversal are refused.
+		if !filepath.IsAbs(spec.Command) && (strings.ContainsRune(spec.Command, '/') || strings.ContainsRune(spec.Command, '\\')) {
+			return Spec{}, false
+		}
+		if len(spec.Args) > 16 {
+			return Spec{}, false
+		}
+		for _, arg := range spec.Args {
+			if strings.ContainsRune(arg, '\x00') || len(arg) > 512 {
+				return Spec{}, false
+			}
+		}
+	} else if len(spec.Args) > 0 || spec.NPMPackage != "" {
+		return Spec{}, false
+	}
+	if len(spec.AllowedEnv) > 16 {
+		return Spec{}, false
 	}
 	if spec.DocsURL != "" {
 		if _, err := validateHTTPURL(spec.DocsURL); err != nil {
@@ -864,7 +921,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 					_ = native.StopParkedExternalACPResidents(id, "unverified_disabled")
 				}
 			}
+			activeSlice := sortedActiveSlice(m.active)
 			m.cacheMu.Unlock()
+			m.syncActiveSkills(activeSlice, state.AllowUnverified)
 		}
 		if m.onChanged != nil {
 			m.onChanged(ctx)
@@ -905,7 +964,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 		_ = native.StopParkedExternalACPResidents(harnessID, "uninstalled")
 		m.cacheMu.Lock()
 		delete(m.active, harnessID)
+		remaining := sortedActiveSlice(m.active)
 		m.cacheMu.Unlock()
+		m.syncActiveSkills(remaining, state.AllowUnverified)
 		if m.onChanged != nil {
 			m.onChanged(ctx)
 		}
@@ -1018,7 +1079,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Acp
 
 	m.cacheMu.Lock()
 	m.active[harnessID] = resolved
+	activeSlice := sortedActiveSlice(m.active)
 	m.cacheMu.Unlock()
+	m.syncActiveSkills(activeSlice, state.AllowUnverified)
 
 	if m.onChanged != nil {
 		m.onChanged(ctx)
@@ -1046,6 +1109,9 @@ func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provi
 	state := m.readStore()
 	allowVal := state.AllowUnverified
 	specs := m.activeSpecs(state)
+	if len(specs) > 32 {
+		specs = specs[:32]
+	}
 
 	harnesses := make([]wire.AcpHarnessDiagnostic, 0, len(specs))
 	aggregatedModels := make([]provider.RuntimeModel, 0)
@@ -1058,12 +1124,14 @@ func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provi
 	var firstExec, firstEntry, firstVersion string
 	defaultAssigned := false
 
+	resolvedList := make([]resolvedHarness, 0, len(specs))
 	for _, spec := range specs {
 		entry := state.Harnesses[spec.ID]
 		resolved := m.evaluateHarness(ctx, spec, entry, state.AllowUnverified, baseEnv, false)
 		nextActive[spec.ID] = resolved
+		resolvedList = append(resolvedList, resolved)
 		harnesses = append(harnesses, resolved.diagnostic)
-		if !resolved.enabled || !resolved.installed {
+		if spec.Command == "" || !resolved.enabled || !resolved.installed {
 			continue
 		}
 		if firstExec == "" && resolved.executablePath != "" {
@@ -1108,6 +1176,9 @@ func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provi
 			}
 		}
 	}
+	if len(aggregatedModels) > 100 {
+		aggregatedModels = aggregatedModels[:100]
+	}
 	if !defaultAssigned && len(aggregatedModels) > 0 {
 		aggregatedModels[0].IsDefault = true
 	}
@@ -1115,6 +1186,7 @@ func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provi
 	m.cacheMu.Lock()
 	m.active = nextActive
 	m.cacheMu.Unlock()
+	m.syncActiveSkills(resolvedList, state.AllowUnverified)
 
 	diag := provider.RuntimeDiagnostic{
 		Type:            "acp",
@@ -1167,7 +1239,46 @@ func (m *Manager) invalidateCacheForHarness(harnessID string) {
 			delete(m.cache, k)
 		}
 	}
+	for k := range m.connectorCache {
+		if k.pluginID == harnessID {
+			delete(m.connectorCache, k)
+		}
+	}
 	m.cacheMu.Unlock()
+}
+
+func specCapabilities(spec Spec) []string {
+	caps := make([]string, 0, 3)
+	if spec.Command != "" {
+		caps = append(caps, "runtime")
+	}
+	if len(spec.Connectors) > 0 {
+		caps = append(caps, "connector")
+	}
+	if len(spec.Skills) > 0 {
+		caps = append(caps, "skill")
+	}
+	return caps
+}
+
+func wirePluginSkills(skills []SkillSpec) []wire.AcpPluginSkill {
+	if len(skills) == 0 {
+		return nil
+	}
+	out := make([]wire.AcpPluginSkill, 0, len(skills))
+	for _, s := range skills {
+		var hasScripts *bool
+		if s.HasScripts {
+			v := true
+			hasScripts = &v
+		}
+		out = append(out, wire.AcpPluginSkill{
+			Name:        s.Name,
+			Description: s.Description,
+			HasScripts:  hasScripts,
+		})
+	}
+	return out
 }
 
 func (m *Manager) evaluateHarness(
@@ -1210,8 +1321,37 @@ func (m *Manager) evaluateHarness(
 	}
 	sort.Strings(configuredKeys)
 
-	entryPath, execPath, modUnixNs := findHarnessExecutable(spec, m.harnessesDir, baseEnv)
-	installed := execPath != ""
+	mergedEnv := augmentHarnessRuntimeEnv(baseEnv)
+	for k, v := range filteredEnv {
+		mergedEnv[k] = v
+	}
+	envDigest := digestEnvForHarness(spec, mergedEnv)
+	resolvedConns := m.evaluateConnectors(ctx, spec, enabled, allowUnverified, mergedEnv, envDigest, forceLive)
+	var wireConns []wire.AcpPluginConnector
+	if len(resolvedConns) > 0 {
+		wireConns = make([]wire.AcpPluginConnector, 0, len(resolvedConns))
+		for _, rc := range resolvedConns {
+			wireConns = append(wireConns, rc.diagnostic)
+		}
+	}
+
+	hasRuntime := spec.Command != ""
+	var entryPath, execPath string
+	var modUnixNs int64
+	installed := true
+	if hasRuntime {
+		entryPath, execPath, modUnixNs = findHarnessExecutable(spec, m.harnessesDir, baseEnv)
+		installed = execPath != ""
+	} else if len(spec.Connectors) > 0 {
+		for _, conn := range spec.Connectors {
+			if conn.Transport == "stdio" {
+				if _, p, _ := findCommandExecutable(conn.Command, spec.ID, m.harnessesDir, mergedEnv, spec.Source != "builtin"); p == "" {
+					installed = false
+					break
+				}
+			}
+		}
+	}
 	allowCopy := allowUnverified
 
 	out := resolvedHarness{
@@ -1221,6 +1361,7 @@ func (m *Manager) evaluateHarness(
 		executablePath: execPath,
 		entryPath:      entryPath,
 		env:            filteredEnv,
+		connectors:     resolvedConns,
 		diagnostic: wire.AcpHarnessDiagnostic{
 			ID:                spec.ID,
 			Name:              spec.Name,
@@ -1234,10 +1375,89 @@ func (m *Manager) evaluateHarness(
 			AllowedEnv:        allowedWire,
 			ConfiguredEnvKeys: configuredKeys,
 			Models:            []wire.RuntimeModel{},
+			Capabilities:      specCapabilities(spec),
+			Skills:            wirePluginSkills(spec.Skills),
+			Connectors:        wireConns,
 			InstallHint:       spec.InstallHint,
 			DocsURL:           spec.DocsURL,
 		},
 	}
+
+	if !hasRuntime {
+		if !enabled {
+			out.diagnostic.Status = "not_installed"
+			out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
+				Code:    "RUNTIME_NOT_INSTALLED",
+				Message: fmt.Sprintf("%s is disabled on this Computer", spec.Name),
+			}
+			return out
+		}
+		anyScriptSkill := false
+		for _, s := range spec.Skills {
+			if s.HasScripts {
+				anyScriptSkill = true
+				break
+			}
+		}
+		if spec.Source == "local" && anyScriptSkill && !allowUnverified {
+			out.diagnostic.Status = "error"
+			out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
+				Code:    "RUNTIME_DIAGNOSTIC_FAILED",
+				Message: "Enable 'Allow unverified local plugins' in Settings > Plugins to run script-bearing skills.",
+			}
+			return out
+		}
+		if len(resolvedConns) > 0 {
+			connReady := false
+			connAuth := false
+			connErr := false
+			var connMsg string
+			for _, rc := range resolvedConns {
+				switch rc.status {
+				case "ready":
+					connReady = true
+				case "authentication_required":
+					connAuth = true
+					if connMsg == "" {
+						connMsg = rc.diagnostic.Message
+					}
+				case "error":
+					connErr = true
+					if connMsg == "" {
+						connMsg = rc.diagnostic.Message
+					}
+				}
+			}
+			switch {
+			case connReady && !connAuth && !connErr:
+				out.diagnostic.Status = "ready"
+			case connAuth:
+				out.diagnostic.Status = "authentication_required"
+				out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
+					Code:    "RUNTIME_AUTHENTICATION_REQUIRED",
+					Message: clipString(connMsg, 240),
+				}
+			case connErr:
+				out.diagnostic.Status = "error"
+				out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
+					Code:    "RUNTIME_DIAGNOSTIC_FAILED",
+					Message: clipString(connMsg, 240),
+				}
+			case connReady:
+				out.diagnostic.Status = "ready"
+			default:
+				out.diagnostic.Status = "not_installed"
+				out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
+					Code:    "RUNTIME_NOT_INSTALLED",
+					Message: fmt.Sprintf("%s is not installed on this Computer", spec.Name),
+				}
+			}
+			return out
+		}
+		out.diagnostic.Status = "ready"
+		return out
+	}
+
 	if spec.Source == "local" && !allowUnverified {
 		out.executablePath = ""
 		out.entryPath = ""
@@ -1265,11 +1485,6 @@ func (m *Manager) evaluateHarness(
 		return out
 	}
 
-	mergedEnv := augmentHarnessRuntimeEnv(baseEnv)
-	for k, v := range filteredEnv {
-		mergedEnv[k] = v
-	}
-
 	if !enabled {
 		out.diagnostic.Status = "not_installed"
 		out.diagnostic.Error = &wire.AcpHarnessDiagnosticError{
@@ -1292,7 +1507,7 @@ func (m *Manager) evaluateHarness(
 		harnessID:  spec.ID,
 		executable: execPath,
 		modUnixNs:  modUnixNs,
-		envDigest:  digestEnvForHarness(spec, mergedEnv),
+		envDigest:  envDigest,
 	}
 	if !forceLive {
 		m.cacheMu.Lock()
@@ -1327,8 +1542,12 @@ func applyProbeToDiagnostic(diag *wire.AcpHarnessDiagnostic, spec Spec, probed c
 		diag.Models = []wire.RuntimeModel{}
 		return
 	}
-	models := make([]wire.RuntimeModel, 0, len(probed.models))
-	for _, rm := range probed.models {
+	cappedModels := probed.models
+	if len(cappedModels) > 100 {
+		cappedModels = cappedModels[:100]
+	}
+	models := make([]wire.RuntimeModel, 0, len(cappedModels))
+	for _, rm := range cappedModels {
 		var winPtr *uint64
 		if rm.ContextWindow > 0 {
 			w := uint64(rm.ContextWindow)
@@ -1464,30 +1683,49 @@ func probeExecutableVersion(parent context.Context, execPath string, env map[str
 	return clipString(strings.TrimSpace(redact.Text(line)), 120)
 }
 
+func sortedActiveSlice(active map[string]resolvedHarness) []resolvedHarness {
+	out := make([]resolvedHarness, 0, len(active))
+	for _, item := range active {
+		out = append(out, item)
+	}
+	slices.SortFunc(out, func(a, b resolvedHarness) int {
+		return strings.Compare(a.spec.ID, b.spec.ID)
+	})
+	return out
+}
+
 func findHarnessExecutable(spec Spec, harnessesDir string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
-	if entry, resolved, mod := provider.ResolveHarnessExecutable(spec.Command, env); resolved != "" {
+	return findCommandExecutable(spec.Command, spec.ID, harnessesDir, env, spec.Source != "builtin")
+}
+
+func findCommandExecutable(rawCommand, pluginID, harnessesDir string, env map[string]string, allowBundledBin bool) (entryPath, resolvedPath string, modUnixNs int64) {
+	if entry, resolved, mod := provider.ResolveHarnessExecutable(rawCommand, env); resolved != "" {
 		return entry, resolved, mod
 	}
-	command := strings.TrimSpace(spec.Command)
+	command := strings.TrimSpace(rawCommand)
 	if command == "" || filepath.IsAbs(command) || strings.TrimSpace(harnessesDir) == "" || !filepath.IsAbs(harnessesDir) {
 		return "", "", 0
 	}
-	pluginDir := filepath.Join(harnessesDir, spec.ID)
+	pluginDir := filepath.Join(harnessesDir, pluginID)
 	var candidates []string
 	if runtime.GOOS == "windows" {
-		candidates = []string{
-			filepath.Join(pluginDir, "bin", command+".exe"),
-			filepath.Join(pluginDir, "bin", command+".cmd"),
-			filepath.Join(pluginDir, "bin", command),
+		if allowBundledBin {
+			candidates = append(candidates,
+				filepath.Join(pluginDir, "bin", command+".exe"),
+				filepath.Join(pluginDir, "bin", command+".cmd"),
+				filepath.Join(pluginDir, "bin", command),
+			)
+		}
+		candidates = append(candidates,
 			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command+".cmd"),
 			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command+".exe"),
 			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command),
-		}
+		)
 	} else {
-		candidates = []string{
-			filepath.Join(pluginDir, "bin", command),
-			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command),
+		if allowBundledBin {
+			candidates = append(candidates, filepath.Join(pluginDir, "bin", command))
 		}
+		candidates = append(candidates, filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command))
 	}
 	for _, candidate := range candidates {
 		resolved, err := filepath.EvalSymlinks(candidate)
