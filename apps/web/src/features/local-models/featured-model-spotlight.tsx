@@ -10,7 +10,6 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { ThinkingMachinesMark } from "./local-model-brand-icon";
-import {} from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 
 const INKLING_TITLE = "Inkling 2 Mini";

@@ -124,9 +124,7 @@ describe("LocalModelsKitUpdateBanner", () => {
       runtime,
     );
 
-    expect(
-      await screen.findByText("Engine update available"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("New update available")).toBeInTheDocument();
     expect(screen.getByText("20.2 MB")).toBeInTheDocument();
     const summary = screen.getByText(
       "Faster local inference and runtime stability improvements.",

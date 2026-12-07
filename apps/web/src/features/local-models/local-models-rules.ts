@@ -74,13 +74,25 @@ export function modelStatus(model: LocalModel): ModelStatus {
 
 export type BlockedReason = "disk" | "too_large" | "unsupported";
 
+// The Computer cannot run these whatever their size, and says why.
+const unsupportedReasons: ReadonlySet<string> = new Set([
+  "PLATFORM_UNSUPPORTED",
+  "GPU_UNSUPPORTED",
+  "DRIVER_UPDATE_REQUIRED",
+  "RUNTIME_DEPENDENCY_MISSING",
+  "UNAVAILABLE",
+]);
+
 /**
  * Why an unavailable model cannot be downloaded. A reason the person cannot
  * fix comes first: freeing disk space for a model this computer can never run
  * would only mislead, so short of disk is reported only for a model that fits.
+ * A stated hardware or software reason wins over size, since such a model has
+ * no fit either.
  */
 export function blockedReason(model: LocalModel): BlockedReason {
   const code = model.availability.reason?.code;
+  if (code && unsupportedReasons.has(code)) return "unsupported";
   if (model.fit === "none" || code === "MEMORY_INSUFFICIENT")
     return "too_large";
   if (code === "DISK_INSUFFICIENT") return "disk";
@@ -940,10 +952,6 @@ export function usedByBadge(
   }
   return t(m.agentCount, { count });
 }
-
-export type LocalModelCapability = NonNullable<
-  LocalModel["capabilities"]
->[number];
 
 /** Time left as the Models page words it: "45s left", "5m left", "1h 5m left". */
 export function formatRemainingTime(seconds: number, t: Translate) {

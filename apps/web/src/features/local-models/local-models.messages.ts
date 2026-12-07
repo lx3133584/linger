@@ -161,7 +161,6 @@ export const localModelsMessages = defineMessages("localModels", {
   gatewayRegistering: "Direct · Registering with Pi…",
   gatewaySettingUp: "Direct · Setting up Pi…",
   gatewayPiUnavailable: "Direct · Pi unavailable",
-  factPublisher: "Publisher",
   factParameters: "Parameters",
   factEngine: "Engine",
   factSystem: "System",
@@ -169,7 +168,6 @@ export const localModelsMessages = defineMessages("localModels", {
   factOnDisk: "On disk",
   factDownload: "Download",
   factContext: "Context",
-  factLicense: "License",
   factGateway: "Connection",
   factEndpoint: "Endpoint",
   factFreeDisk: "Free disk",
@@ -201,7 +199,6 @@ export const localModelsMessages = defineMessages("localModels", {
     other:
       "{names} use this model. Unloaded to save memory; loads automatically on next message when memory is free.",
   },
-  agentWorking: "{name} · Working",
   poolInUse: "{pool}: {used} of {total} in use",
   otherApps: "Other apps",
   otherAppsSize: "Other apps · {size}",
@@ -456,7 +453,6 @@ export const localModelsMessages = defineMessages("localModels", {
     "Update your NVIDIA driver: local models require CUDA {required} or newer.",
   unavailableDriverUpdateUnknown:
     "Update your NVIDIA driver to run local models on this computer.",
-  updateDriver: "Update driver",
   updateDriverAction: "Update driver…",
   driverCheckAgain: "Check again",
   driverDialogTitle: "Update NVIDIA driver",
@@ -584,11 +580,6 @@ export const localModelsMessages = defineMessages("localModels", {
   libraryToolNotInstalledBody:
     "Run Quick Install in the Linger desktop app on that computer to add them.",
 
-  quantFidelityNearLossless: "Near-lossless",
-  quantFidelityHighFidelityCompact: "High-fidelity compact",
-  quantFidelityBalanced: "Balanced",
-  quantFidelityCompact: "Compact",
-  quantFidelityUltraCompact: "Ultra-compact",
   recommendedLoaded: "Recommended · Loaded",
 
   // Why a model-source switch, endpoint test or read failed.
@@ -737,8 +728,6 @@ export const localModelsMessages = defineMessages("localModels", {
     "This model is answering a request right now. Wait for the reply to finish or stop active tasks before upgrading.",
   refusalAgentHasActiveRuns:
     "Active Agent runs are using this model right now.",
-  engineUpgradeTooltip: "{installed} — {target} available",
-  engineUpgradeTooltipGeneric: "{installed} — Engine update available",
   engineUpgradeHeading: "Engine update",
   engineUpgradeVersionTransition: "{installed} → {target}",
   engineUpgradeActionTo: "Upgrade to {version}",
