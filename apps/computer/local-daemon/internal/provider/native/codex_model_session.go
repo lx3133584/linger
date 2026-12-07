@@ -81,6 +81,9 @@ type CodexModelCall struct {
 	// MaxOutputChars interrupts the turn once its streamed reply passes this
 	// many characters; zero is no cap.
 	MaxOutputChars int
+	// OnDelta, when non-nil, receives each incremental agentMessage text delta
+	// as Codex emits it.
+	OnDelta func(string)
 }
 
 // CodexModelAnswer is the final message of a session call and the token
@@ -410,7 +413,7 @@ func (s *codexModelServer) startThread(ctx context.Context, dir, instructions st
 // runTurn sends the input as one turn and waits for its final message.
 // Ending ctx interrupts the turn.
 func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call CodexModelCall) (CodexModelAnswer, error) {
-	turn := &codexModelTurn{done: make(chan struct{}), overflow: make(chan struct{}), started: time.Now(), maxChars: call.MaxOutputChars}
+	turn := &codexModelTurn{done: make(chan struct{}), overflow: make(chan struct{}), started: time.Now(), maxChars: call.MaxOutputChars, onDelta: call.OnDelta}
 	s.mu.Lock()
 	s.turns[threadID] = turn
 	s.mu.Unlock()
@@ -420,10 +423,12 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 		s.mu.Unlock()
 	}()
 	params := map[string]any{
-		"threadId":     threadID,
-		"input":        []any{map[string]any{"type": "text", "text": call.Input}},
-		"outputSchema": call.OutputSchema,
-		"effort":       call.Effort,
+		"threadId": threadID,
+		"input":    []any{map[string]any{"type": "text", "text": call.Input}},
+		"effort":   call.Effort,
+	}
+	if len(call.OutputSchema) > 0 {
+		params["outputSchema"] = call.OutputSchema
 	}
 	result, _, err := s.transport.call(ctx, "turn/start", params, 0, nil)
 	if err != nil {
@@ -541,6 +546,7 @@ type codexModelTurn struct {
 	streamedText strings.Builder
 	overflow     chan struct{}
 	overflowed   bool
+	onDelta      func(string)
 }
 
 // blankRunReached reports whether the reply was stopped for a whitespace run.
@@ -568,8 +574,9 @@ func (t *codexModelTurn) last() (string, time.Duration) {
 }
 
 func (t *codexModelTurn) observe(method string, n *codexNotification) {
+	var deltaCallback func(string)
+	var deltaText string
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.lastEvent, t.lastAt = method, time.Now()
 	switch method {
 	case "item/agentMessage/delta":
@@ -590,6 +597,10 @@ func (t *codexModelTurn) observe(method string, n *codexNotification) {
 		if (t.blankStop || t.maxChars > 0 && t.streamed > t.maxChars) && !t.overflowed {
 			t.overflowed = true
 			close(t.overflow)
+		}
+		if t.onDelta != nil && n.Delta != "" && !t.overflowed {
+			deltaCallback = t.onDelta
+			deltaText = n.Delta
 		}
 	case "item/completed":
 		if n.Item.Type == "agentMessage" && n.Item.Text != "" && (n.Item.Phase == nil || *n.Item.Phase == "final_answer") {
@@ -640,6 +651,10 @@ func (t *codexModelTurn) observe(method string, n *codexNotification) {
 			t.closed = true
 			close(t.done)
 		}
+	}
+	t.mu.Unlock()
+	if deltaCallback != nil {
+		deltaCallback(deltaText)
 	}
 }
 

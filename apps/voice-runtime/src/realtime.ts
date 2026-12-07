@@ -102,6 +102,115 @@ ${phase === "opening" ? openingAcknowledgement : ""}
 - ${localTimeRule(now)}${phase === "after_tool" ? `\n## CURRENT RESPONSE\n${afterToolRule}` : ""}`;
 }
 
+/**
+ * Compact session-level Conversation Flow, Holistic Search routing, and local
+ * time for Standard (Cascaded) Live text LLMs. Computed once at session open so
+ * the system-prompt prefix stays immutable across turns for KV/prompt caching.
+ */
+export function cascadedInstructions(
+  instructions: string,
+  tools: readonly { name: string }[],
+  now = new Date(),
+): string {
+  const has = (name: string) => tools.some((tool) => tool.name === name);
+  const directPersonalReads = [
+    has("recall_memory") &&
+      "recall_memory (personal memory, Wiki/knowledge base, project pages, past chats/meetings, daily/weekly reports, and today's notes/messages when dates include today)",
+    has("check_reminders") &&
+      "check_reminders (open tracked to-dos, follow-ups, and items waiting on someone)",
+    has("search_meetings") &&
+      "search_meetings (recorded meetings: Quick Notes first, then Wiki summary, then transcript)",
+    has("read_pocket_notes") &&
+      "read_pocket_notes (Pocket Notes by calendar date)",
+    has("search_messages") && "search_messages (recent room discussions)",
+    has("read_document") &&
+      "read_document (body of a document, file, or email canvas)",
+    has("search_mail") &&
+      "search_mail / read_mail (connected email inbox and sent mail)",
+    has("list_calendar") &&
+      "list_calendar / find_free_time (connected calendar events)",
+    has("search_slack") &&
+      "slack_inbox / search_slack / read_slack (connected Slack messages)",
+  ].filter(Boolean);
+
+  const flowLines: string[] = [
+    "- Chat, common knowledge, opinions, arithmetic: answer directly.",
+  ];
+
+  if (directPersonalReads.length > 0) {
+    flowLines.push(
+      `- Holistic recall and personal lookups (answer on the spot, NEVER via start_task): start with what the user said, room history, supplied notes, and prior tool results. For any gap about the user's work, life, past decisions, recent follow-ups, Wiki, meetings, reminders, notes, mail, calendar, or Slack, call the matching direct read tools right away: ${directPersonalReads.join("; ")}.`,
+    );
+    flowLines.push(
+      "- Multi-source recall: when a question spans sources (for example, what needs follow-up or what changed on a project), combine the relevant direct read tools silently in foreground turns (such as recall_memory + check_reminders, or recall_memory + search_mail/search_meetings). Follow the same person, event, and time across sources; on a weak or empty recall_memory result, retry once with a shorter person/project keyword, and only set event_from/event_to when the user names a time window. Never open a page to read Wiki or document text, and never delegate personal recall or quick lookups to start_task.",
+    );
+  }
+
+  if (has("computer_browser")) {
+    flowLines.push(
+      "- Websites to open, browse, search, or read together right now (or a site the user names): use computer_browser directly; use start_task with surface web only for long multi-page research or comparisons.",
+    );
+  }
+
+  if (has("page_action")) {
+    const chain = pageChainRule(tools).trim();
+    flowLines.push(
+      `- This app's window: page_action to operate it and read_page to inspect what is on screen; never use page_action to read document or Wiki bodies.${chain ? ` ${chain}` : ""}`,
+    );
+  }
+
+  const directWrites = [
+    has("open_email_canvas") &&
+      `email drafts (${[
+        "open_email_canvas",
+        has("edit_email_canvas") && "edit_email_canvas",
+        has("attach_email_file") && "attach_email_file",
+        has("save_email_draft") && "save_email_draft",
+        has("send_email_canvas") && "send_email_canvas",
+      ]
+        .filter(Boolean)
+        .join("/")})`,
+    has("create_document") && "create_document",
+    has("edit_document") &&
+      "rename_document/replace_document_text/edit_document",
+    has("append_pocket_note") && "append_pocket_note/delete_pocket_note",
+    has("create_routine") && "create_routine/list_routines/change_routine",
+    has("create_room") &&
+      "create_room/add_room_members/hand_off_to_room/send_message",
+    has("send_slack") && "send_slack",
+    has("create_agent") && "create_agent",
+  ].filter(Boolean);
+
+  if (directWrites.length > 0) {
+    flowLines.push(
+      `- Direct in-app actions (run on the spot, not via start_task): ${directWrites.join("; ")}.`,
+    );
+  }
+
+  if (has("start_task")) {
+    flowLines.push(
+      "- Background tasks (start_task) ONLY for work that genuinely takes time or cannot be done with direct tools: web research, live public news, or multi-page comparisons when no direct tool answers it (surface web), desktop apps or local files (surface desktop), connected-app writes not covered by direct tools (surface apps, never for reading mail/calendar/Slack), or multi-step workspace reports, coding, or designed files (surface workspace). Never use start_task for personal memory recall, Wiki lookups, checking reminders or follow-ups, reading meetings, or checking mail/calendar.",
+    );
+    flowLines.push(
+      `- Running tasks: reply_to_task, cancel_task, list_tasks${has("check_task") ? ", check_task" : ""}${has("decide_approval") ? ", decide_approval" : ""}.`,
+    );
+  }
+
+  if (has("end_voice_mode")) {
+    flowLines.push(
+      "- When the user wants to hang up or says goodbye: call end_voice_mode with a brief goodbye in the same reply.",
+    );
+  }
+
+  return [
+    instructions.trimEnd(),
+    "",
+    "## Conversation Flow & Tool Routing",
+    ...flowLines,
+    `- ${localTimeRule(now)}`,
+  ].join("\n");
+}
+
 const weekdays = [
   "Sunday",
   "Monday",

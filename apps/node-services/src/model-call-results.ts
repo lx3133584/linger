@@ -8,6 +8,9 @@ export interface ModelCallAnswer {
     | Readonly<Record<string, unknown>>
     | string
     | readonly ModelInvokeFile[];
+  /** True when the Runtime ran this call in a resident stateful session for the
+   * requested sessionKey. */
+  readonly statefulSession?: boolean;
 }
 
 /**

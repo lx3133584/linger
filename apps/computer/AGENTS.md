@@ -269,17 +269,21 @@
   the Node installed on the machine; the machine's `PATH` stays the user's.
 - Background model calls (`execute` `model_invoke`) follow the same model as
   Agent Runs when the Agent Service supplies `model` (Computer `0.62.0` or
-  later), passing it explicitly to Codex (`-m` / `--config model=...`), Claude
-  (`--model`), Pi (`--model`, keeping `--system-prompt` purely static, injecting
+  later), passing it explicitly to Codex (`-m` / `--config model=...` and
+  resident `CodexModelSessions` reuse), Claude (`--model`, `--system-prompt-file`
+  for non-workspace calls, and resident headless `ClaudeModelSessions` reuse),
+  Pi (`--model`, keeping `--system-prompt` purely static, injecting
   `response_format: json_schema` via `before_provider_request` for managed local
-  `llama.cpp` models, and appending the schema at the end of the user prompt for
-  BYOK and `PolyStrata`), and Antigravity (isolated headless `agy`
+  `llama.cpp` models, appending the schema at the end of the user prompt for
+  BYOK and `PolyStrata`, and resident `PiModelSessions` reuse over
+  `pi --mode rpc --no-session --no-tools` for `SessionKey`-scoped calls), and
+  Antigravity (isolated headless `agy`
   `--input-format text|stream-json --output-format stream-json` with native
   `--json-schema`, `--gemini_dir`, a `PreToolUse` hook denying all tools except
   `finish`, and resident `AntigravityModelSessions` reuse for `SessionKey`-scoped
-  structured calls), normalizing reasoning effort against that model, sharing a
-  stable empty working directory across non-workspace calls, and calling
-  `ensureLocalModel` for Pi library models on demand.
+  structured or text calls), normalizing reasoning effort against that model,
+  sharing a stable empty working directory across non-workspace calls, and
+  calling `ensureLocalModel` for Pi library models on demand.
 - For legacy callers that omit `model`, a Pi background model call runs on
   whatever model Pi's profile selects by default (refused when no library model
   is loaded), and a Codex call runs the model its `config.toml` selects or the

@@ -17,6 +17,10 @@ const FIRST_CHUNK_MAX_WEIGHT = 72;
 // Streaming PCM mode has no 2.6 MB WAV ceiling; later chunks only need to stay
 // comfortably under model frame limits (~30 s for 12.5 Hz codec models).
 const STREAM_MAX_CHUNK_WEIGHT = 220;
+// Frame-streaming autoregressive TTS (MOSS) starts audio in ~160 ms regardless
+// of chunk length, so consecutive short sentences can pack together from chunk
+// 0 up to this budget (~74 CJK chars / ~260 ASCII chars) for steady prosody.
+const FRAME_STREAM_MAX_CHUNK_WEIGHT = 260;
 
 // Each chunk is synthesized while the previous one plays, so a chunk may be at
 // most this many times longer than the one before it; a short first fragment
@@ -37,6 +41,25 @@ export interface ChunkSpeechTextOptions {
   readonly maxWeight?: number;
   readonly firstChunkMaxWeight?: number;
   readonly streaming?: boolean;
+  /**
+   * True for frame-streaming autoregressive TTS (MOSS) whose time-to-first-audio
+   * is independent of chunk length. Packs adjacent short sentences together from
+   * chunk 0 to avoid cold-start prosody shifts between sentences.
+   */
+  readonly frameStreaming?: boolean;
+}
+
+/**
+ * Returns true for frame-streaming autoregressive local TTS models (currently
+ * MOSS-TTS-Nano) that stream audio frames immediately regardless of text length.
+ */
+export function isFrameStreamingAutoregressiveTts(
+  modelId: string | undefined,
+): boolean {
+  return (
+    typeof modelId === "string" &&
+    modelId.trim().toLowerCase().startsWith("moss-")
+  );
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -64,6 +87,12 @@ function resolveChunkWeightBudget(options?: ChunkSpeechTextOptions): number {
     options?.speed !== undefined && Number.isFinite(options.speed)
       ? clamp(options.speed, 0.5, 1.0)
       : 1.0;
+  if (options?.frameStreaming) {
+    return Math.max(
+      MIN_CHUNK_WEIGHT,
+      Math.floor(FRAME_STREAM_MAX_CHUNK_WEIGHT * speedScale),
+    );
+  }
   if (options?.streaming) {
     return Math.max(
       MIN_CHUNK_WEIGHT,
@@ -149,8 +178,10 @@ export function sanitizeTextForSpeech(raw: string): string {
   return text.trim();
 }
 
-function joinSegments(left: string, right: string): string {
+/** Joins two speech segments, adding a space only after ASCII punctuation/text. */
+export function joinSpeechSegments(left: string, right: string): string {
   if (!left) return right;
+  if (!right) return left;
   const lastCode = left.codePointAt(left.length - 1) ?? 0;
   return lastCode > 0x7f ? `${left}${right}` : `${left} ${right}`;
 }
@@ -230,7 +261,7 @@ function packSegments(
       current = segment;
       continue;
     }
-    const combined = joinSegments(current, segment);
+    const combined = joinSpeechSegments(current, segment);
     if (weightedSpeechLength(combined) <= maxWeight) {
       current = combined;
     } else {
@@ -282,6 +313,15 @@ export function chunkSpeechText(
   }
   if (sentences.length === 0) return [];
 
+  if (options?.frameStreaming && options.firstChunkMaxWeight === undefined) {
+    const units = sentences.flatMap((sentence) =>
+      weightedSpeechLength(sentence) <= maxWeight
+        ? [sentence]
+        : splitOversizedSegment(sentence, maxWeight),
+    );
+    return packSegments(units, maxWeight);
+  }
+
   // Build the short first chunk from clauses of the first sentence when the
   // first sentence is longer than the first-audio budget.
   const firstSentence = sentences[0]!;
@@ -295,7 +335,7 @@ export function chunkSpeechText(
       next < sentences.length &&
       weightedSpeechLength(firstChunk) < FIRST_CHUNK_MIN_WEIGHT
     ) {
-      const candidate = joinSegments(firstChunk, sentences[next]!);
+      const candidate = joinSpeechSegments(firstChunk, sentences[next]!);
       if (weightedSpeechLength(candidate) > firstBudget) break;
       firstChunk = candidate;
       next += 1;
@@ -306,7 +346,7 @@ export function chunkSpeechText(
     let idx = 0;
     while (idx < clauses.length) {
       const clause = clauses[idx]!;
-      const candidate = joinSegments(firstChunk, clause);
+      const candidate = joinSpeechSegments(firstChunk, clause);
       if (firstChunk && weightedSpeechLength(candidate) > firstBudget) {
         break;
       }
@@ -314,7 +354,7 @@ export function chunkSpeechText(
         const pieces = splitOversizedSegment(clause, firstBudget);
         firstChunk = pieces[0]!;
         if (pieces.length > 1) {
-          restSentences.push(pieces.slice(1).reduce(joinSegments, ""));
+          restSentences.push(pieces.slice(1).reduce(joinSpeechSegments, ""));
         }
         idx += 1;
         break;
@@ -326,7 +366,7 @@ export function chunkSpeechText(
       }
     }
     if (idx < clauses.length) {
-      restSentences.push(clauses.slice(idx).reduce(joinSegments, ""));
+      restSentences.push(clauses.slice(idx).reduce(joinSpeechSegments, ""));
     }
     restSentences.push(...sentences.slice(1));
   }
@@ -365,7 +405,7 @@ export function chunkSpeechText(
       }
       continue;
     }
-    const combined = joinSegments(current, unit);
+    const combined = joinSpeechSegments(current, unit);
     if (weightedSpeechLength(combined) <= budget) {
       current = combined;
       continue;

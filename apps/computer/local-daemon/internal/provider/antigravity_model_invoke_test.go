@@ -272,6 +272,99 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		}
 	})
 
+	t.Run("streams_deltas_in_stateless_and_session_modes", func(t *testing.T) {
+		var textDeltas []string
+		resText := makeInvoker("model-invoke-stream", nil).Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeText,
+			ReasoningEffort: "low",
+			Instructions:    "Be concise.",
+			Input:           "say hi",
+			Timeout:         15 * time.Second,
+			OnDelta:         func(chunk string) { textDeltas = append(textDeltas, chunk) },
+		})
+		if resText.Outcome != ModelInvokeCompleted || resText.Text != "Hello from Antigravity!" {
+			t.Fatalf("stateless stream text = %+v", resText)
+		}
+		if strings.Join(textDeltas, "") != "Hello from Antigravity!" || len(textDeltas) != 3 {
+			t.Fatalf("stateless text deltas = %q, want 3 chunks joining to full reply", textDeltas)
+		}
+
+		var proseDeltas []string
+		resProse := makeInvoker("model-invoke-stream-prose", nil).Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			ReasoningEffort: "low",
+			Instructions:    "Return JSON.",
+			Input:           "check",
+			OutputSchema:    json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
+			Timeout:         15 * time.Second,
+			OnDelta:         func(chunk string) { proseDeltas = append(proseDeltas, chunk) },
+		})
+		if resProse.Outcome != ModelInvokeCompleted || resProse.Text != `{"ok":true}` {
+			t.Fatalf("structured prose result = %+v", resProse)
+		}
+		if len(proseDeltas) != 0 {
+			t.Fatalf("structured mode must suppress non-JSON pre-finish prose deltas, got %q", proseDeltas)
+		}
+
+		recordPath := filepath.Join(t.TempDir(), "stream-session.jsonl")
+		invoker := makeInvoker("model-invoke-stream", map[string]string{"AGY_FAKE_RECORD": recordPath})
+		invoker.AntigravitySessions = &AntigravitySessions{Root: filepath.Join(t.TempDir(), "agy-sessions")}
+		defer invoker.Close()
+
+		var s1Deltas []string
+		req := ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			Model:           "gemini-pro",
+			ReasoningEffort: "low",
+			Instructions:    "Return JSON.",
+			Input:           "turn 1",
+			OutputSchema:    json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
+			SessionKey:      "live:stream",
+			Timeout:         15 * time.Second,
+			OnDelta:         func(chunk string) { s1Deltas = append(s1Deltas, chunk) },
+		}
+		res1 := invoker.Invoke(t.Context(), req)
+		if res1.Outcome != ModelInvokeCompleted || !res1.StatefulSession {
+			t.Fatalf("session stream turn 1 = %+v", res1)
+		}
+		if strings.Join(s1Deltas, "") != `{"ok":true,"speech":"hello world","turn":1}` || len(s1Deltas) < 2 {
+			t.Fatalf("session turn 1 deltas = %q", s1Deltas)
+		}
+
+		var s2Deltas []string
+		req.Input = "turn 2"
+		req.OnDelta = func(chunk string) { s2Deltas = append(s2Deltas, chunk) }
+		res2 := invoker.Invoke(t.Context(), req)
+		if res2.Outcome != ModelInvokeCompleted || !res2.StatefulSession {
+			t.Fatalf("session stream turn 2 = %+v", res2)
+		}
+		if strings.Join(s2Deltas, "") != `{"ok":true,"speech":"hello world","turn":2}` || len(s2Deltas) < 2 {
+			t.Fatalf("session turn 2 deltas = %q", s2Deltas)
+		}
+
+		var textSessionDeltas []string
+		resTextSess := invoker.Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeText,
+			Model:           "gemini-pro",
+			ReasoningEffort: "low",
+			Instructions:    "Be concise.",
+			Input:           "plain speech",
+			SessionKey:      "live:stream-text",
+			Timeout:         15 * time.Second,
+			OnDelta:         func(chunk string) { textSessionDeltas = append(textSessionDeltas, chunk) },
+		})
+		if resTextSess.Outcome != ModelInvokeCompleted || !resTextSess.StatefulSession || resTextSess.Text != "Hello from Antigravity!" {
+			t.Fatalf("text session stream = %+v", resTextSess)
+		}
+		if strings.Join(textSessionDeltas, "") != "Hello from Antigravity!" || len(textSessionDeltas) != 3 {
+			t.Fatalf("text session deltas = %q", textSessionDeltas)
+		}
+	})
+
 	t.Run("workspace_unsupported", func(t *testing.T) {
 		res := makeInvoker("model-invoke", nil).Invoke(t.Context(), ModelInvokeRequest{
 			RuntimeType:     "antigravity",

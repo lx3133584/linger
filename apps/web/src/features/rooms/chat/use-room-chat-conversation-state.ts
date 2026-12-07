@@ -158,15 +158,6 @@ export function useRoomChatConversationState({
   });
   const t = useT();
   const { agentStreaming, delivery } = conversation;
-  // Paced setup is local to this Direct Room's one Agent; the Dock shows it
-  // only while that Agent has no Run status.
-  const dock = onboarding.typingAgent
-    ? { ...conversation.dock, typingAgent: onboarding.typingAgent }
-    : conversation.dock;
-  const dockVisible = hasAgentStreamingStatusDockEntries({
-    ...dock,
-    t,
-  });
   const backgroundTasks = useRoomBackgroundTasks({
     client,
     enabled: room.participation !== "left",
@@ -202,13 +193,6 @@ export function useRoomChatConversationState({
     (voiceSession.entered || voiceSession.closing)
       ? voiceSession
       : undefined;
-  const reserveDockSlot = Boolean(roomVoiceSession && !roomVoiceSession.live);
-  const timelineBottomClearance: MessageTimelineBottomClearance =
-    (dockVisible || reserveDockSlot) && backgroundTasks.length > 0
-      ? "dock_with_pill"
-      : backgroundTasks.length > 0
-        ? "pill"
-        : "default";
   const groupAnotherMeQuery = useQuery({
     ...anotherMeQueryOptions(client, tenantId),
     enabled: Boolean(activeRoomLiveSession && room.kind !== "direct"),
@@ -225,6 +209,30 @@ export function useRoomChatConversationState({
     (room.direct_peer?.kind === "agent"
       ? room.direct_peer
       : groupLiveReplyActor);
+  const liveTypingAgent =
+    roomLiveSession?.live?.thinking && liveReplyActor
+      ? {
+          display_name: liveReplyActor.display_name,
+          id: liveReplyActor.id,
+        }
+      : undefined;
+  // Paced setup or a live voice turn waiting for its first spoken words shows
+  // the Agent's thinking dots in the Dock while no Room Run exists.
+  const typingAgent = onboarding.typingAgent ?? liveTypingAgent;
+  const dock = typingAgent
+    ? { ...conversation.dock, typingAgent }
+    : conversation.dock;
+  const dockVisible = hasAgentStreamingStatusDockEntries({
+    ...dock,
+    t,
+  });
+  const reserveDockSlot = Boolean(roomVoiceSession);
+  const timelineBottomClearance: MessageTimelineBottomClearance =
+    (dockVisible || reserveDockSlot) && backgroundTasks.length > 0
+      ? "dock_with_pill"
+      : backgroundTasks.length > 0
+        ? "pill"
+        : "default";
   const liveSessionKey = activeRoomLiveSession
     ? `${roomId}:${activeRoomLiveSession.startedAt}`
     : "";

@@ -857,6 +857,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/internal/v1/voice/live-llm/stream": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Stream one foreground Standard Live LLM turn as Server-Sent Events
+     * @description Voice Runtime calls this internal endpoint on node-services for Standard cascaded Live turns. Node Services forces minimum reasoning effort (`effort: "none"`) and high interactive priority on the owner's Agent Runtime, compacting tool definitions for Standard Live and streaming `delta`, `tool_calls`, `done`, and `error` SSE events.
+     */
+    post: operations["streamVoiceLiveLlm"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/local-computer-tools:call": {
     parameters: {
       query?: never;
@@ -947,6 +967,7 @@ export interface components {
      */
     ModelCallKind:
       | "approval"
+      | "voice_live"
       | "voice_ask"
       | "meeting_notes"
       | "memory"
@@ -1560,6 +1581,25 @@ export interface components {
       result: {
         [key: string]: unknown;
       };
+    };
+    VoiceLiveLlmToolDefinition: {
+      name: string;
+      description: string;
+      parameters: {
+        [key: string]: unknown;
+      };
+    };
+    VoiceLiveLlmStreamRequest: {
+      tenant_id: string;
+      owner_actor_id?: string;
+      agent_actor_id?: string;
+      /** @description Optional stateful Runtime thread key reused across Live turns. */
+      session_key?: string;
+      turn_key: string;
+      instructions: string;
+      input: string;
+      tools?: components["schemas"]["VoiceLiveLlmToolDefinition"][];
+      timeout_ms?: number;
     };
     /**
      * @description Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -4294,6 +4334,42 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+    };
+  };
+  streamVoiceLiveLlm: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["VoiceLiveLlmStreamRequest"];
+      };
+    };
+    responses: {
+      /** @description Server-Sent Events (`text/event-stream`) emitting `delta`, `tool_calls`, `done`, or `error` JSON payloads. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/event-stream": string;
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      /** @description Method not allowed. */
+      405: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      503: components["responses"]["ServiceUnavailable"];
     };
   };
   callLocalComputerTool: {

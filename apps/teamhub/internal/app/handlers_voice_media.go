@@ -72,13 +72,44 @@ func (a *App) createVoiceSession(c *gin.Context) {
 	roomID := c.Param("roomId")
 	var speechConfig json.RawMessage
 	if purpose == voicemedia.PurposeChatLive {
-		// Live runs on xAI alone; the key is read now so a recent save counts.
-		key, err := a.voiceKeys.Effective(c.Request.Context(), voicekey.XAI)
-		if err == nil && key == "" {
-			err = voicemedia.ErrProviderUnavailable
+		requestedEngine := ""
+		if request.LiveEngine != nil {
+			requestedEngine = string(*request.LiveEngine)
+			if requestedEngine != voicemedia.LiveEngineXAI && requestedEngine != voicemedia.LiveEngineCascaded {
+				a.writeError(c, http.StatusBadRequest, "INVALID_VOICE_LIVE_ENGINE", "Voice live engine is invalid")
+				return
+			}
 		}
-		if a.writeVoiceMediaError(c, "resolve voice provider key", err) {
-			return
+		if requestedEngine == voicemedia.LiveEngineCascaded {
+			sonioxKey, err := a.voiceKeys.Effective(c.Request.Context(), voicekey.Soniox)
+			if a.writeVoiceMediaError(c, "resolve Soniox key", err) {
+				return
+			}
+			accountID := currentPrincipal(c).Session.AccountID
+			speech, err := a.resolveRoomSpeechState(c.Request.Context(), accountID, roomID, sonioxKey != "")
+			if a.writeVoiceMediaError(c, "resolve voice speech state", err) {
+				return
+			}
+			if speech.ActiveSpeechProvider == "none" || speech.Dispatch == nil || speech.Dispatch.Tts == nil || speech.Dispatch.Tts.Engine != voice.TtsEngineLocal {
+				a.writeVoiceMediaError(c, "resolve cascaded live speech provider", voicemedia.ErrProviderUnavailable)
+				return
+			}
+			dispatchCopy := *speech.Dispatch
+			dispatchCopy.LiveEngine = voicemedia.LiveEngineCascaded
+			encoded, err := json.Marshal(&dispatchCopy)
+			if a.writeVoiceMediaError(c, "encode voice speech dispatch config", err) {
+				return
+			}
+			speechConfig = encoded
+		} else {
+			// Live runs on xAI when requested or by default; the key is read now so a recent save counts.
+			key, err := a.voiceKeys.Effective(c.Request.Context(), voicekey.XAI)
+			if err == nil && key == "" {
+				err = voicemedia.ErrProviderUnavailable
+			}
+			if a.writeVoiceMediaError(c, "resolve voice provider key", err) {
+				return
+			}
 		}
 	} else {
 		// Dictation and recording use either local speech or cloud Soniox

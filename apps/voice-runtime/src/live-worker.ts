@@ -47,10 +47,12 @@ import {
   withTimeout,
 } from "./livekit-worker.js";
 import {
+  createDetectorResampler,
   SileroSpeechActivityDetector,
   type SpeechActivity,
   type SpeechActivityDetector,
 } from "./voice-activity.js";
+export { createDetectorResampler } from "./voice-activity.js";
 import { liveInputRate, xaiSpeedTool } from "./xai-live.js";
 
 export const liveDataTopic = "linger.voice.live";
@@ -95,12 +97,22 @@ const browserTimeoutMs = 70_000;
 /** A local browser step longer than this no longer holds the conversation. */
 const browserStepBudgetMs = 15_000;
 const replyStartWaitMs = 3_000;
+/** Upper bound on waiting for first output once response_started has arrived. */
+const replyInFlightWaitMs = 45_000;
 /** A person pauses this long before bringing up something new. */
 const updateGapMs = 1_800;
 /** Short breathing room after a reply so urgent alerts do not collide with the user replying. */
 const urgentUpdateGapMs = 600;
 /** Within this much of the live voice's last words an update follows them. */
 const followUpMs = 8_000;
+/** Provider error codes indicating the session's LLM backend cannot serve turns. */
+const fatalProviderErrorCodes: ReadonlySet<string> = new Set([
+  "computer_offline",
+  "runtime_unavailable",
+  "local_runtime_unavailable",
+  "owner_unresolved",
+]);
+
 /** Server VAD keeping a turn open across this much quiet is logged. */
 const lateTurnEndMs = 2_000;
 /**
@@ -642,6 +654,10 @@ export class LiveVoiceWorker {
   private hearing = false;
   /** The provider started a reply since the user last began to speak. */
   private repliedSinceSpeech = false;
+  /** Timestamp of the latest uncompleted `response_started` event for a user turn. */
+  private responseStartedAt?: number;
+  /** Whether the current provider response reported a `provider_error`. */
+  private responseErrored = false;
   private speechEndedAt?: number;
   /** While server VAD hears the user: when it started and the longest local quiet. */
   private heardSince?: number;
@@ -952,6 +968,14 @@ export class LiveVoiceWorker {
             xaiSpeedTool,
           ],
           history: context.history,
+          ...(context.tenant_id ? { tenantId: context.tenant_id } : {}),
+          ...(context.owner_actor_id
+            ? { ownerActorId: context.owner_actor_id }
+            : {}),
+          ...(context.agent_actor_id
+            ? { agentActorId: context.agent_actor_id }
+            : {}),
+          ...(context.live_engine ? { liveEngine: context.live_engine } : {}),
         };
       });
     const session = await this.openSession(setup);
@@ -997,6 +1021,8 @@ export class LiveVoiceWorker {
         // In-flight replies belong to the lost provider session.
         this.interrupt(true);
         if (this.reply) this.finishReply(true);
+        this.responseStartedAt = undefined;
+        this.responseErrored = false;
         // A turn still waiting for its first response belongs to the lost
         // session as well; its old audio cannot arrive after reconnecting.
         if (this.latestTurn) this.latestTurn.replyDone = true;
@@ -1030,6 +1056,8 @@ export class LiveVoiceWorker {
         this.hearing = true;
         this.heardSince ??= Date.now();
         this.repliedSinceSpeech = false;
+        this.responseStartedAt = undefined;
+        this.responseErrored = false;
         this.userFirstUntil = 0;
         // Server VAD often replies, and calls tools, before the transcript is
         // final; what it says and calls then belongs to this new turn, so a
@@ -1070,6 +1098,8 @@ export class LiveVoiceWorker {
       }
       case "response_started":
         this.repliedSinceSpeech = true;
+        this.responseStartedAt = Date.now();
+        this.responseErrored = false;
         this.saidSinceReply = [];
         // Refresh the foreground reference from the turn just spoken using a
         // robust percentile estimate: downward moves apply immediately so a
@@ -1211,7 +1241,9 @@ export class LiveVoiceWorker {
         this.awaitUpdate(speech);
         return;
       }
-      case "response_finished":
+      case "response_finished": {
+        const errored = this.responseErrored;
+        this.responseErrored = false;
         if (this.pendingSpeech) {
           const speech = this.pendingSpeech;
           if (event.canceled && this.pendingSpeechInterrupted) {
@@ -1223,9 +1255,33 @@ export class LiveVoiceWorker {
             this.repeatUpdate(speech);
           return;
         }
-        if (this.reply) this.finishReply(event.canceled);
-        else this.flushUpdates();
+        this.responseStartedAt = undefined;
+        if (this.reply) {
+          this.finishReply(event.canceled);
+        } else {
+          if (
+            errored &&
+            !event.canceled &&
+            !event.updateId &&
+            this.latestTurn &&
+            !this.latestTurn.replyDone &&
+            !this.latestTurn.interrupted
+          ) {
+            // Settle the turn immediately so the client clears thinking state
+            // instead of hanging until its 20 s turn-settle timeout.
+            const turn = this.latestTurn;
+            clearTimeout(turn.swallowTimer);
+            turn.replyDone = true;
+            this.publish({
+              type: "reply_done",
+              turn_id: turn.id,
+              text: turn.text,
+            });
+          }
+          this.flushUpdates();
+        }
         return;
+      }
       case "provider_error":
         log().warn(
           {
@@ -1235,6 +1291,10 @@ export class LiveVoiceWorker {
           },
           "Voice live provider reported an error",
         );
+        this.responseErrored = true;
+        if (fatalProviderErrorCodes.has(event.code)) {
+          void this.fail(new LiveSessionError(event.code, true));
+        }
         return;
     }
   }
@@ -1403,8 +1463,11 @@ export class LiveVoiceWorker {
       return;
     }
     this.reply = undefined;
+    this.responseStartedAt = undefined;
     reply.finished = true;
     reply.generationCompleted = !force;
+    if (!force && !reply.interrupted && this.prebufferTimer)
+      this.flushPlaybackPrebuffer();
     this.wakePlayQueue();
     this.requeueUnheardUpdates(reply);
     this.reportSpokenText(reply);
@@ -1522,7 +1585,9 @@ export class LiveVoiceWorker {
     if (
       queuedSamples >= playbackPrebufferSamples ||
       !reply.streamingAudio ||
-      (this.playingReply === reply && this.playoutEndsAt !== undefined) ||
+      (this.playingReply === reply &&
+        this.playoutEndsAt !== undefined &&
+        Date.now() < this.playoutEndsAt) ||
       (this.source?.queuedDuration ?? 0) > 0
     ) {
       this.flushPlaybackPrebuffer();
@@ -2645,6 +2710,12 @@ export class LiveVoiceWorker {
 
   /** The newest turn ended and its reply has not started yet. */
   private awaitingReply() {
+    if (
+      this.responseStartedAt !== undefined &&
+      Date.now() - this.responseStartedAt < replyInFlightWaitMs
+    ) {
+      return true;
+    }
     const turn = this.latestTurn;
     return (
       turn !== undefined &&
@@ -3314,67 +3385,6 @@ function retryable(error: unknown) {
     (error instanceof TeamHubVoiceRuntimeError &&
       (error.status === 409 || error.status === 429 || error.status >= 500))
   );
-}
-
-const resampleCutoff = 0.29;
-const resampleHalfWidth = 12;
-
-function buildSincKernel(offset: number, halfWidth: number) {
-  const length = halfWidth * 2 + 1;
-  const kernel = new Float64Array(length);
-  let sum = 0;
-  for (let i = 0; i < length; i++) {
-    const t = i - halfWidth - offset;
-    const sinc =
-      Math.abs(t) < 1e-9
-        ? 2 * resampleCutoff
-        : Math.sin(2 * Math.PI * resampleCutoff * t) / (Math.PI * t);
-    // 25-tap Blackman-windowed sinc (~18 dB attenuation at 8 kHz, ~41 dB at
-    // 9 kHz, >50 dB above 9.5 kHz) suppresses >8 kHz aliasing into Silero's band.
-    const n = i - offset;
-    const clamped = Math.max(0, Math.min(length - 1, n));
-    const window =
-      0.42 -
-      0.5 * Math.cos((2 * Math.PI * clamped) / (length - 1)) +
-      0.08 * Math.cos((4 * Math.PI * clamped) / (length - 1));
-    kernel[i] = sinc * window;
-    sum += kernel[i]!;
-  }
-  for (let i = 0; i < length; i++) kernel[i] = kernel[i]! / sum;
-  return kernel;
-}
-
-const sincPhase0 = buildSincKernel(0, resampleHalfWidth);
-const sincPhaseHalf = buildSincKernel(0.5, resampleHalfWidth);
-const resampleOverlap = resampleHalfWidth * 2;
-
-/**
- * Stateful 24 kHz -> 16 kHz anti-aliasing resampler that keeps the previous
- * 24 input samples across frames (0.5 ms causal FIR group delay) so frame
- * boundaries never clamp to repeated edge values.
- */
-export function createDetectorResampler() {
-  const history = new Int16Array(resampleOverlap);
-  return function resample(frame: Int16Array) {
-    const len = frame.length;
-    const out = new Int16Array(Math.floor((len * 2) / 3));
-    if (len === 0) return out;
-    const buf = new Int16Array(resampleOverlap + len);
-    buf.set(history, 0);
-    buf.set(frame, resampleOverlap);
-    for (let index = 0; index < out.length; index++) {
-      const at = resampleHalfWidth + (index * 3) / 2;
-      const low = Math.floor(at);
-      const kernel = at === low ? sincPhase0 : sincPhaseHalf;
-      let acc = 0;
-      for (let tap = 0; tap < kernel.length; tap++) {
-        acc += buf[low + tap - resampleHalfWidth]! * kernel[tap]!;
-      }
-      out[index] = Math.max(-32_768, Math.min(32_767, Math.round(acc)));
-    }
-    history.set(buf.subarray(buf.length - resampleOverlap));
-    return out;
-  };
 }
 
 function spokenTokens(text: string) {

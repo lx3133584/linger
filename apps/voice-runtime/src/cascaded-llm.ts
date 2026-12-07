@@ -1,0 +1,195 @@
+import type {
+  components as NodeServicesInternalComponents,
+  paths as NodeServicesInternalPaths,
+} from "@linger/wire-contracts/node-services-internal/types";
+import type { LiveFunctionCall, LiveTool } from "./live-session.js";
+
+export const VOICE_LIVE_LLM_STREAM_PATH: keyof NodeServicesInternalPaths =
+  "/internal/v1/voice/live-llm/stream";
+
+type VoiceLiveLlmStreamRequestBody =
+  NodeServicesInternalComponents["schemas"]["VoiceLiveLlmStreamRequest"];
+
+export interface CascadedLlmTurnInput {
+  readonly tenantId: string;
+  readonly ownerActorId?: string;
+  readonly agentActorId?: string;
+  readonly sessionKey?: string;
+  readonly turnKey: string;
+  readonly instructions: string;
+  readonly input: string;
+  readonly tools: readonly LiveTool[];
+  readonly timeoutMs?: number;
+  readonly signal: AbortSignal;
+}
+
+export type CascadedLlmStreamEvent =
+  | { readonly type: "delta"; readonly text: string }
+  | { readonly type: "tool_calls"; readonly calls: readonly LiveFunctionCall[] }
+  | {
+      readonly type: "done";
+      readonly model?: string;
+      readonly effort?: string;
+      readonly latencyMs?: number;
+      readonly statefulSession?: boolean;
+    }
+  | { readonly type: "error"; readonly code: string; readonly message: string };
+
+export type CascadedLlmStreamFn = (
+  input: CascadedLlmTurnInput,
+) => AsyncIterable<CascadedLlmStreamEvent>;
+
+export interface NodeServicesLiveLlmTarget {
+  readonly url: string;
+  readonly token: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+/**
+ * Streams one foreground cascaded Live turn from node-services
+ * `POST /internal/v1/voice/live-llm/stream`, which forces `effort: "none"`
+ * (minimum reasoning) and high interactive priority on the Agent's Runtime.
+ */
+export function createNodeServicesLiveLlmStreamer(
+  target: NodeServicesLiveLlmTarget,
+): CascadedLlmStreamFn {
+  const fetchImpl = target.fetchImpl ?? fetch;
+  return async function* streamTurn(
+    input: CascadedLlmTurnInput,
+  ): AsyncIterable<CascadedLlmStreamEvent> {
+    const response = await fetchImpl(
+      new URL(VOICE_LIVE_LLM_STREAM_PATH, target.url),
+      {
+        method: "POST",
+        signal: input.signal,
+        headers: {
+          authorization: `Bearer ${target.token}`,
+          "content-type": "application/json",
+          accept: "text/event-stream",
+        },
+        body: JSON.stringify({
+          tenant_id: input.tenantId,
+          ...(input.ownerActorId ? { owner_actor_id: input.ownerActorId } : {}),
+          ...(input.agentActorId ? { agent_actor_id: input.agentActorId } : {}),
+          ...(input.sessionKey ? { session_key: input.sessionKey } : {}),
+          turn_key: input.turnKey,
+          instructions: input.instructions,
+          input: input.input,
+          ...(input.tools.length > 0
+            ? {
+                tools: input.tools.map((tool) => ({
+                  name: tool.name,
+                  description: tool.description,
+                  parameters: tool.parameters,
+                })),
+              }
+            : {}),
+          ...(input.timeoutMs !== undefined
+            ? { timeout_ms: input.timeoutMs }
+            : {}),
+        } satisfies VoiceLiveLlmStreamRequestBody),
+      },
+    );
+    if (!response.ok || !response.body) {
+      yield {
+        type: "error",
+        code: `live_llm_http_${response.status}`,
+        message: `Live LLM endpoint returned HTTP ${response.status}`,
+      };
+      return;
+    }
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of response.body) {
+      if (input.signal.aborted) return;
+      buffer += decoder.decode(chunk, { stream: true });
+      let separator: number;
+      while ((separator = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, separator);
+        buffer = buffer.slice(separator + 2);
+        const parsed = parseSseBlock(block);
+        if (parsed) yield parsed;
+      }
+    }
+    const trailing = parseSseBlock(buffer.trim());
+    if (trailing) yield trailing;
+  };
+}
+
+function parseSseBlock(block: string): CascadedLlmStreamEvent | undefined {
+  if (!block) return undefined;
+  let eventName = "";
+  const dataLines: string[] = [];
+  for (const line of block.split(/\r?\n/u)) {
+    if (line.startsWith("event:")) {
+      eventName = line.slice("event:".length).trim();
+    } else if (line.startsWith("data:")) {
+      dataLines.push(line.slice("data:".length).trim());
+    }
+  }
+  if (!eventName || dataLines.length === 0) return undefined;
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  switch (eventName) {
+    case "delta":
+      return typeof payload.text === "string"
+        ? { type: "delta", text: payload.text }
+        : undefined;
+    case "tool_calls":
+      if (!Array.isArray(payload.calls)) return undefined;
+      return {
+        type: "tool_calls",
+        calls: payload.calls.flatMap((entry) => {
+          if (
+            !entry ||
+            typeof entry !== "object" ||
+            typeof (entry as Record<string, unknown>).name !== "string"
+          ) {
+            return [];
+          }
+          const record = entry as Record<string, unknown>;
+          return [
+            {
+              callId:
+                typeof record.call_id === "string"
+                  ? record.call_id
+                  : `call_${Date.now()}`,
+              name: record.name as string,
+              arguments:
+                typeof record.arguments === "string" ? record.arguments : "{}",
+            },
+          ];
+        }),
+      };
+    case "done":
+      return {
+        type: "done",
+        ...(typeof payload.model === "string" ? { model: payload.model } : {}),
+        ...(typeof payload.effort === "string"
+          ? { effort: payload.effort }
+          : {}),
+        ...(typeof payload.latency_ms === "number"
+          ? { latencyMs: payload.latency_ms }
+          : {}),
+        ...(typeof payload.stateful_session === "boolean"
+          ? { statefulSession: payload.stateful_session }
+          : {}),
+      };
+    case "error":
+      return {
+        type: "error",
+        code:
+          typeof payload.code === "string" ? payload.code : "live_llm_error",
+        message:
+          typeof payload.message === "string"
+            ? payload.message
+            : "Live LLM turn failed",
+      };
+    default:
+      return undefined;
+  }
+}

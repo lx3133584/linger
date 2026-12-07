@@ -168,6 +168,12 @@ export const FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION = "0.75.0";
 // the connection on an action or field it cannot decode.
 export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 
+// The first release that decodes `stream_deltas` on `execute:model_invoke` and
+// emits `model_invoke.delta` chunks when the welcome advertises
+// `model_invoke_delta`. An older Computer rejects the unknown field and closes
+// the connection, so the field is omitted below this floor.
+export const FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION = "0.77.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */

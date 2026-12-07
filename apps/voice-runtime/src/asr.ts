@@ -77,6 +77,8 @@ export interface ASRStream {
   sendPCM(frame: Int16Array): Promise<void>;
   /** Writes a non-closing turn boundary; acknowledgement arrives in events(). */
   finalize?(): Promise<void>;
+  /** Discards any buffered speech and suppresses in-flight decodes for an already-committed turn. */
+  discardPending?(): void;
   finish(): Promise<void>;
   events(): AsyncIterable<ASREvent>;
   close(): Promise<void>;

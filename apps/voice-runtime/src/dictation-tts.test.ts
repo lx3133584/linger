@@ -153,6 +153,17 @@ describe("tts-text sanitizer and adaptive chunker", () => {
     expect(interSegmentPauseMs("First clause,", 1.0)).toBe(160);
     expect(interSegmentPauseMs("No punctuation", 1.0)).toBe(120);
     expect(interSegmentPauseMs("Done.", 1.5)).toBe(240);
+
+    // Frame-streaming TTS (MOSS) packs adjacent short sentences together from
+    // chunk 0 so prosody stays continuous across sentences.
+    expect(
+      chunkSpeechText(
+        "Weather looks great today. Currently mild with light clouds and sun later. Bring a light jacket for tonight.",
+        { streaming: true, frameStreaming: true },
+      ),
+    ).toEqual([
+      "Weather looks great today. Currently mild with light clouds and sun later. Bring a light jacket for tonight.",
+    ]);
   });
 });
 
@@ -917,7 +928,56 @@ describe("dictation-tts packet parser and playback controller", () => {
     expect(played.slice(2_400, 12_000).every((sample) => sample === 0)).toBe(
       true,
     );
-    expect(played.slice(12_000).every((sample) => sample === 3_000)).toBe(true);
+    // Resumed speech fades in smoothly over 5 ms (120 samples) after digital silence.
+    expect(played[12_000]).toBe(0);
+    expect(played[12_060]).toBeGreaterThan(1_000);
+    expect(played[12_060]).toBeLessThan(2_000);
+    expect(played.slice(12_120).every((sample) => sample === 3_000)).toBe(true);
+  });
+
+  it("deducts trailing segment silence from inter-segment pause and packs MOSS sentences", async () => {
+    const capturedFrames: AudioFrame[] = [];
+    const sink: DictationTtsAudioSink = {
+      queuedDuration: 0,
+      captureFrame: vi.fn(async (frame: AudioFrame) => {
+        capturedFrames.push(frame);
+      }),
+      waitForPlayout: vi.fn(async () => undefined),
+      clearQueue: vi.fn(),
+      close: vi.fn(async () => undefined),
+    };
+
+    const spokenSegments: string[] = [];
+    const synthesizeStream = vi.fn(async function* (input: { text: string }) {
+      spokenSegments.push(input.text);
+      // 100 ms voiced + 200 ms trailing silence -> only 160 ms (8 frames) pause should be added.
+      const pcm = new Int16Array(2_400 + 4_800);
+      pcm.fill(2_000, 0, 2_400);
+      yield { pcm, sampleRate: 24_000 };
+    });
+
+    const controller = new DictationTtsController({
+      synthesize: vi.fn(async () => ({
+        pcm: new Int16Array(480),
+        sampleRate: 24_000,
+      })),
+      synthesizeStream,
+      publishTrack: async () => sink,
+    });
+
+    const longMossReply =
+      "First sentence opens naturally. Second sentence stays merged in the same MOSS stream. Third sentence keeps going cleanly without switching prosody. Fourth sentence adds enough length so the reply crosses the 260-weight single-stream budget cleanly and spills into segment two. Fifth sentence finishes the reply.";
+    await controller.speak({
+      messageId: "msg_moss_pack_pause",
+      modelId: "moss-tts-nano-100m",
+      text: longMossReply,
+    });
+
+    // Five sentences pack into 2 continuous MOSS streams instead of 4-5 separate ones.
+    expect(spokenSegments).toHaveLength(2);
+    // Segment 0: 300 ms (15 frames: 5 voiced + 10 quiet) + 160 ms deducted pause (8 frames)
+    // + Segment 1: 300 ms (15 frames) = 38 total 20 ms frames (instead of 48 with double pause).
+    expect(capturedFrames).toHaveLength(38);
   });
 });
 

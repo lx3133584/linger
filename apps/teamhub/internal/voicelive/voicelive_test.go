@@ -360,3 +360,16 @@ func TestInstructionsTreatPreCallHistoryAsSilentContext(t *testing.T) {
 		}
 	}
 }
+
+func TestCascadedInstructionsPreferDirectLookupsOverStartTask(t *testing.T) {
+	text := CascadedInstructions("Linger", "Private", UserMemory{Name: "Bo"})
+	for _, want := range []string{
+		"Cascaded Speech Pipeline Constraints",
+		"personal lookups (memory, Wiki, reminders, follow-ups, meetings, notes, mail, calendar, Slack, documents) directly using the matching read tools",
+		"reserve start_task for long external web research",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("cascaded instructions miss %q", want)
+		}
+	}
+}

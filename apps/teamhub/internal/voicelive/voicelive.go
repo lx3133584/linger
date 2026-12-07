@@ -77,6 +77,8 @@ type Session struct {
 	Agent                                         store.Actor
 	// Client publishes the microphone: voicemedia.ClientWeb or ClientMobile.
 	Client string
+	// LiveEngine is voicemedia.LiveEngineXAI or voicemedia.LiveEngineCascaded.
+	LiveEngine string
 }
 
 // ActiveSession resolves an active chat_live session whose Human is still a
@@ -97,7 +99,19 @@ func ActiveSession(ctx context.Context, queries *store.Queries, sessionID string
 		return Session{}, ErrNotFound
 	}
 	session.Client = voice.Client
+	session.LiveEngine = liveEngineFromSpeechConfig(voice.SpeechConfig)
 	return session, err
+}
+
+func liveEngineFromSpeechConfig(raw []byte) string {
+	if len(raw) == 0 {
+		return voicemedia.LiveEngineXAI
+	}
+	var cfg voicemedia.SpeechDispatchConfig
+	if json.Unmarshal(raw, &cfg) == nil && cfg.LiveEngine == voicemedia.LiveEngineCascaded {
+		return voicemedia.LiveEngineCascaded
+	}
+	return voicemedia.LiveEngineXAI
 }
 
 // ReplySession also accepts a session that closed moments ago, so the answer
@@ -329,4 +343,14 @@ func Instructions(agentName, roomLabel string, memory UserMemory) string {
 		"  - “Any new emails?” (twenty, one from Lisa about the budget) → “Twenty, busy morning! The one worth your time is Lisa's, about the budget.”, not “You have twenty new emails.”\n" +
 		"  - Their request done at one in the morning → “All set. It's past one though, get some sleep.”, not just “Done.”\n" +
 		"  - “Compare noise-cancelling headphones on JD for me” → “On it, I'll dig through JD and tell you what's worth it.”, not “I can't operate JD directly.”"
+}
+
+// CascadedInstructions extends the shared live coordinator prompt with
+// speech-pipeline constraints for text-LLM + streaming-TTS sessions.
+func CascadedInstructions(agentName, roomLabel string, memory UserMemory) string {
+	return Instructions(agentName, roomLabel, memory) + "\n\n" +
+		"## Cascaded Speech Pipeline Constraints\n" +
+		"- Every word in your spoken reply goes straight into a real-time speech synthesizer. Write plain spoken sentences only: never emit Markdown, asterisks, backticks, headings, bullet lists, tables, code blocks, URLs, or internal reasoning tags.\n" +
+		"- Keep spoken replies concise and direct without repetitive canned openers. State dates, times, numbers, and acronyms the way a person says them aloud.\n" +
+		"- Foreground voice turns run with minimal reasoning for speed. Answer simple questions and personal lookups (memory, Wiki, reminders, follow-ups, meetings, notes, mail, calendar, Slack, documents) directly using the matching read tools—even when combining two or three quick reads; reserve start_task for long external web research, coding, designed files, or complex multi-step computer work that direct tools cannot finish in this call."
 }

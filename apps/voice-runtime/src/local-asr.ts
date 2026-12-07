@@ -354,6 +354,7 @@ class LocalASRStream implements ASRStream {
 
   private inSpeech = false;
   private segmentId = 0;
+  private discardGeneration = 0;
   private segmentStartSample = 0;
   private segmentChunks: Int16Array[] = [];
   private segmentSampleCount = 0;
@@ -503,6 +504,26 @@ class LocalASRStream implements ASRStream {
         });
       }
     }).catch(() => undefined);
+  }
+
+  discardPending(): void {
+    if (this.closed || this.finishing) return;
+    this.discardGeneration += 1;
+    this.abortPartial();
+    this.inSpeech = false;
+    this.turnOpen = false;
+    this.segmentId += 1;
+    this.segmentChunks = [];
+    this.segmentSampleCount = 0;
+    this.segmentSpeechSamples = 0;
+    this.segmentWindows = [];
+    this.trailingSilenceSamples = 0;
+    this.lastPartialEndMs = undefined;
+    this.clearPreRoll();
+    this.committedThroughSample = Math.max(
+      this.committedThroughSample,
+      this.processedSamples,
+    );
   }
 
   finish(): Promise<void> {
@@ -950,10 +971,12 @@ class LocalASRStream implements ASRStream {
     }
 
     const wav = decode ? encodePcm16Wav(pcm) : undefined;
+    const generation = this.discardGeneration;
     if (wav) this.pendingFinals += 1;
     void this.enqueueSerial(async () => {
       let result: LocalASRTranscribeOutput;
       try {
+        if (this.discardGeneration !== generation) return;
         result = wav
           ? await this.transcribeFn({
               wav,
@@ -968,7 +991,7 @@ class LocalASRStream implements ASRStream {
       } finally {
         if (wav) this.pendingFinals = Math.max(0, this.pendingFinals - 1);
       }
-      if (this.closed) return;
+      if (this.closed || this.discardGeneration !== generation) return;
       const text = result.text.trim();
       const rawStartMs = samplesToMs(segStartSample);
       const startMs = Math.max(rawStartMs, this.maxFinalEndMs);

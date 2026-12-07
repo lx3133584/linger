@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
@@ -24,6 +25,14 @@ const modelInvokeLogReasonLimit = 300
 // the Agent Service accepts context_too_long and unsupported outcomes on
 // executed model_invoke. Older services close the connection on them.
 const serviceFeatureModelInvokeOutcomes = "model_invoke_outcomes"
+
+// serviceFeatureModelInvokeDelta in runner.welcome's service_features says the
+// Agent Service accepts model_invoke.delta frames streamed during a call.
+const serviceFeatureModelInvokeDelta = "model_invoke_delta"
+
+// modelInvokeDeltaMaxChunkBytes bounds one streamed model_invoke.delta payload
+// below the contract's 65536-byte limit.
+const modelInvokeDeltaMaxChunkBytes = 32 << 10
 
 // ModelInvoker runs one execute model_invoke on a local Runtime.
 type ModelInvoker interface {
@@ -53,6 +62,7 @@ type modelInvokeRequest struct {
 	MaxOutputChars  int                        `json:"max_output_chars"`
 	SessionKey      string                     `json:"session_key"`
 	WakeLocalModel  *bool                      `json:"wake_local_model,omitempty"`
+	StreamDeltas    bool                       `json:"stream_deltas,omitempty"`
 }
 
 func (r modelInvokeRequest) wakeLocalModel() bool {
@@ -177,7 +187,7 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 			releaseLocalModel()
 			result = modelGatewayInvokeFailure(ctx, failureCode, err)
 		} else {
-			result = d.invokeModelWithLease(ctx, command, request, entry, releaseLocalModel)
+			result = d.invokeModelWithLease(ctx, stream, command, request, entry, releaseLocalModel)
 		}
 	} else if failureCode, err := d.ensureModelGateway(ctx, command.RuntimeType, request.Model, false); err != nil {
 		result = modelGatewayInvokeFailure(ctx, failureCode, err)
@@ -185,7 +195,7 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 		result = localModelInvokeFailure(ctx, failureCode, err)
 	} else {
 		releaseLocalModel := d.acquireLocalModelUse(command.RuntimeType, request.Model)
-		result = d.invokeModelWithLease(ctx, command, request, entry, releaseLocalModel)
+		result = d.invokeModelWithLease(ctx, stream, command, request, entry, releaseLocalModel)
 	}
 	entry.cancel()
 	d.modelInvokeMu.Lock()
@@ -198,7 +208,7 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 	}
 }
 
-func (d *Daemon) invokeModelWithLease(ctx context.Context, command protocol.Command, request modelInvokeRequest, entry *modelInvoke, releaseLocalModel func()) provider.ModelInvokeResult {
+func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stream, command protocol.Command, request modelInvokeRequest, entry *modelInvoke, releaseLocalModel func()) provider.ModelInvokeResult {
 	defer releaseLocalModel()
 	piDir, model := d.managedPiDirForModel(command.RuntimeType, request.Model)
 	var envOverrides map[string]string
@@ -206,6 +216,29 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, command protocol.Comm
 		envOverrides = map[string]string{"PI_CODING_AGENT_DIR": piDir}
 	}
 	reasoningEffort := d.resolveLocalPiThinkingLevel(command.RuntimeType, model, request.ReasoningEffort)
+	var onDelta func(string)
+	if request.StreamDeltas && d.modelInvokeDelta.Load() && stream != nil {
+		var seq atomic.Int64
+		onDelta = func(chunk string) {
+			if chunk == "" || ctx.Err() != nil {
+				return
+			}
+			for len(chunk) > 0 {
+				part := chunk
+				if len(part) > modelInvokeDeltaMaxChunkBytes {
+					part = sliceUTF8Prefix(chunk, modelInvokeDeltaMaxChunkBytes)
+					if part == "" {
+						return
+					}
+				}
+				chunk = chunk[len(part):]
+				n := seq.Add(1) - 1
+				if err := d.sendModelInvokeDelta(ctx, stream, command, entry.id, n, part); err != nil {
+					return
+				}
+			}
+		}
+	}
 	result := d.modelInvoker.Invoke(ctx, provider.ModelInvokeRequest{
 		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: reasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
@@ -214,8 +247,38 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, command protocol.Comm
 		PiNativeJSONSchema: d.piSupportsNativeJSONSchema(command.RuntimeType, model),
 		LocalEngine:        d.resolveLocalPiEngine(command.RuntimeType, model),
 		Environment:        envOverrides,
+		OnDelta:            onDelta,
 	})
 	return d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, model, result)
+}
+
+func sliceUTF8Prefix(text string, maxBytes int) string {
+	if len(text) <= maxBytes {
+		return text
+	}
+	end := maxBytes
+	for end > 0 && (text[end]&0xc0) == 0x80 {
+		end--
+	}
+	return text[:end]
+}
+
+func (d *Daemon) sendModelInvokeDelta(ctx context.Context, stream transport.Stream, command protocol.Command, invokeID string, seq int64, delta string) error {
+	payload := map[string]any{
+		"type":       wire.TypeModelInvokeDelta,
+		"command_id": command.CommandID,
+		"runner_id":  command.RunnerID,
+		"invoke_id":  invokeID,
+		"seq":        seq,
+		"delta":      delta,
+	}
+	return stream.Send(ctx, protocol.Event{
+		Type:            protocol.EventModelInvokeDelta,
+		ProtocolVersion: command.ProtocolVersion,
+		CommandID:       command.CommandID,
+		SentAt:          time.Now().UTC(),
+		Payload:         mustJSON(payload),
+	})
 }
 
 // localModelInvokeFailure answers a Pi model call whose library model could
@@ -323,6 +386,9 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 	}
 	if result.RuntimeVersion != "" && len(result.RuntimeVersion) <= 128 {
 		payload["runtime_version"] = result.RuntimeVersion
+	}
+	if outcome == provider.ModelInvokeCompleted && result.StatefulSession && d.modelInvokeDelta.Load() {
+		payload["stateful_session"] = true
 	}
 	if reason := receiptReason(redact.Text(result.Reason)); reason != "" && outcome != provider.ModelInvokeCompleted {
 		payload["reason"] = reason

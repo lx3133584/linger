@@ -43,6 +43,9 @@ type AntigravityModelInvokeOptions struct {
 	Effort         string
 	OutputSchema   json.RawMessage
 	MaxOutputChars int
+	// OnDelta, when non-nil, receives streamed reply text deltas as Antigravity
+	// emits them.
+	OnDelta func(string)
 }
 
 type antigravityPrintEvent struct {
@@ -555,6 +558,8 @@ func readAntigravityTurnStream(
 	reader *bufio.Reader,
 	maxOutputChars int,
 	stopOnResult bool,
+	structured bool,
+	onDelta func(string),
 	onOverflow func(),
 ) antigravityTurnStream {
 	var (
@@ -562,6 +567,8 @@ func readAntigravityTurnStream(
 		streamed    strings.Builder
 		streamRunes int
 		blankRun    int
+		jsonStarted bool
+		nonJSONText bool
 	)
 	for {
 		line, oversized, readErr := readAntigravityStreamLine(reader, antigravityModelMaxLineBytes)
@@ -606,6 +613,23 @@ func readAntigravityTurnStream(
 							}
 							if out.overflowed {
 								onOverflow()
+							} else if onDelta != nil {
+								if structured {
+									if !nonJSONText {
+										if jsonStarted {
+											onDelta(delta)
+										} else if trimmed := strings.TrimLeft(delta, " \t\r\n"); trimmed != "" {
+											if trimmed[0] == '{' {
+												jsonStarted = true
+												onDelta(trimmed)
+											} else {
+												nonJSONText = true
+											}
+										}
+									}
+								} else {
+									onDelta(delta)
+								}
 							}
 						}
 					}
@@ -755,7 +779,7 @@ func invokeAntigravityModelAttempt(
 	}()
 
 	reader := bufio.NewReaderSize(proc.stdout, 64<<10)
-	turnStream := readAntigravityTurnStream(reader, opts.MaxOutputChars, false, func() {
+	turnStream := readAntigravityTurnStream(reader, opts.MaxOutputChars, false, structured, opts.OnDelta, func() {
 		go proc.stop()
 	})
 	if turnStream.model != "" {

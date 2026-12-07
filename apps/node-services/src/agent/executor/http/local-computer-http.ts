@@ -502,6 +502,9 @@ export const createLocalComputerRouteHandlers = (options: {
         ...(body.instructions === undefined
           ? {}
           : { instructions: body.instructions }),
+        ...(body.context_id === undefined
+          ? {}
+          : { contextId: body.context_id }),
         signal: context.req.raw.signal,
       });
       const headers = new Headers({
@@ -1767,11 +1770,16 @@ const parseInternalLocalTtsSynthesizeRequest = (value: unknown) => {
           "use_gpu",
           "keep_loaded_seconds",
           "instructions",
+          "context_id",
         ].includes(key),
     ) ||
     !isProtocolId(value.tenant_id) ||
     !isProtocolId(value.owner_actor_id) ||
-    !isProtocolId(value.computer_id)
+    !isProtocolId(value.computer_id) ||
+    (value.context_id !== undefined &&
+      (typeof value.context_id !== "string" ||
+        value.context_id.trim().length === 0 ||
+        value.context_id.length > 128))
   ) {
     throw new LocalComputerHttpError(
       400,
@@ -1779,12 +1787,16 @@ const parseInternalLocalTtsSynthesizeRequest = (value: unknown) => {
       "Local TTS synthesis request is invalid",
     );
   }
-  const { tenant_id, owner_actor_id, computer_id, ...command } = value;
+  const { tenant_id, owner_actor_id, computer_id, context_id, ...command } =
+    value;
   const parsedCommand = parseLocalTtsSynthesizeCommand(command);
+  const trimmedContextId =
+    typeof context_id === "string" ? context_id.trim() : undefined;
   return {
     tenant_id,
     owner_actor_id,
     computer_id,
+    ...(trimmedContextId ? { context_id: trimmedContextId } : {}),
     ...parsedCommand,
   };
 };

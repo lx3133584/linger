@@ -8096,9 +8096,15 @@ export interface components {
      * @enum {string}
      */
     VoiceSessionClient: "web" | "mobile";
+    /**
+     * @description Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
+     * @enum {string}
+     */
+    VoiceLiveEngine: "xai" | "cascaded";
     VoiceSessionCreateRequest: {
       purpose: components["schemas"]["VoiceSessionPurpose"];
       client?: components["schemas"]["VoiceSessionClient"];
+      live_engine?: components["schemas"]["VoiceLiveEngine"];
     };
     VoiceProviderKeyStatus: {
       /**
@@ -8126,6 +8132,8 @@ export interface components {
       active_room_id?: components["schemas"]["Id"];
       /** @description Whether the xAI live voice provider is configured; Live does not need Soniox. */
       live_supported?: boolean;
+      /** @description Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode. */
+      cascaded_live_supported?: boolean;
       /** @description Whether this tenant may enter live voice mode. */
       live_enabled?: boolean;
       /** @description The deployment can run voice (TEAMHUB_VOICE_MEDIA=on); clients show voice entries only when true. */

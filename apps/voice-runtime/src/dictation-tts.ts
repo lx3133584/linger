@@ -15,10 +15,15 @@ import {
   type LocalTTSSynthesizeOutput,
   type LocalTTSSynthesizeStreamFn,
 } from "./local-tts.js";
-import { capLongSilences, LongSilenceCapper } from "./tts-silence.js";
+import {
+  capLongSilences,
+  LongSilenceCapper,
+  remainingInterSegmentPauseMs,
+} from "./tts-silence.js";
 import {
   chunkSpeechText,
   interSegmentPauseMs,
+  isFrameStreamingAutoregressiveTts,
   sanitizeTextForSpeech,
   weightedSpeechLength,
 } from "./tts-text.js";
@@ -781,6 +786,7 @@ export class DictationTtsController {
         const streamChunks = chunkSpeechText(input.spoken, {
           speed: input.speed,
           streaming: true,
+          frameStreaming: isFrameStreamingAutoregressiveTts(input.modelId),
         });
         noteChunks(streamChunks);
         let emittedAnyAudio = false;
@@ -858,10 +864,12 @@ export class DictationTtsController {
                 if (!isCurrent()) return;
               }
               if (hasNextSegment && segmentEmittedSamples && isCurrent()) {
-                const pauseFrames = Math.round(
-                  interSegmentPauseMs(segment, input.speed) /
-                    replyFrameDurationMs,
+                const pauseMs = remainingInterSegmentPauseMs(
+                  interSegmentPauseMs(segment, input.speed),
+                  silenceCapper.emittedTrailingQuietSamples,
+                  replySampleRate,
                 );
+                const pauseFrames = Math.round(pauseMs / replyFrameDurationMs);
                 for (let p = 0; p < pauseFrames; p += 1) {
                   await frameQueue.push(new Int16Array(replyFrameSamples));
                   if (!isCurrent()) return;
@@ -984,10 +992,12 @@ export class DictationTtsController {
           }
 
           if (i + 1 < batchChunks.length && pcm.length > 0 && isCurrent()) {
-            const pauseFrames = Math.round(
-              interSegmentPauseMs(batchChunks[i]!, input.speed) /
-                replyFrameDurationMs,
+            const pauseMs = remainingInterSegmentPauseMs(
+              interSegmentPauseMs(batchChunks[i]!, input.speed),
+              capped.trailingQuietSamples,
+              replySampleRate,
             );
+            const pauseFrames = Math.round(pauseMs / replyFrameDurationMs);
             for (let p = 0; p < pauseFrames; p += 1) {
               const ok = await this.#captureInOrder(
                 sink,

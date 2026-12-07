@@ -236,6 +236,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/SessionCompacted",
         },
         {
+          $ref: "#/$defs/ModelInvokeDelta",
+        },
+        {
           $ref: "#/$defs/ModelInvoked",
         },
         {
@@ -317,6 +320,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_update",
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
+        "model_invoke_delta",
       ],
     },
     ReasoningEffort: {
@@ -5663,6 +5667,11 @@ export const runnerGatewayEnvelopeSchema = {
               type: "string",
               maxLength: 1000,
             },
+            context_id: {
+              type: "string",
+              minLength: 1,
+              maxLength: 128,
+            },
           },
         },
       ],
@@ -7662,6 +7671,11 @@ export const runnerGatewayEnvelopeSchema = {
             "Whether the Computer may load an unloaded local model to answer this call. Omitted defaults to true for backward compatibility; sent only to a Computer release that decodes it.",
           type: "boolean",
         },
+        stream_deltas: {
+          description:
+            "Whether the Computer should emit incremental model_invoke.delta frames as reply tokens arrive. Omitted defaults to false; sent only to a Computer release that decodes it.",
+          type: "boolean",
+        },
       },
     },
     ModelInvokeFile: {
@@ -7678,6 +7692,42 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           maxLength: 2796204,
           contentEncoding: "base64",
+        },
+      },
+    },
+    ModelInvokeDelta: {
+      description:
+        "Advisory streamed text chunk emitted during one model_invoke with stream_deltas=true. Sent only after a runner.welcome whose service_features names model_invoke_delta; a chunk nobody waits for is ignored.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "command_id",
+        "runner_id",
+        "invoke_id",
+        "seq",
+        "delta",
+      ],
+      properties: {
+        type: {
+          const: "model_invoke.delta",
+        },
+        command_id: {
+          $ref: "#/$defs/Id",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        invoke_id: {
+          $ref: "#/$defs/Id",
+        },
+        seq: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        delta: {
+          type: "string",
+          minLength: 1,
+          maxLength: 65536,
         },
       },
     },
@@ -7747,6 +7797,11 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           minLength: 1,
           maxLength: 128,
+        },
+        stateful_session: {
+          description:
+            "True when the Runtime executed this call inside a resident stateful session for the requested session_key. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
+          type: "boolean",
         },
         usage: {
           type: "object",

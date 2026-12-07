@@ -412,6 +412,8 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       onended: (() => void) | null;
       pause: ReturnType<typeof vi.fn>;
       play: ReturnType<typeof vi.fn>;
+      playbackRate: number;
+      src: string;
       volume: number;
     }> = [];
     vi.stubGlobal(
@@ -424,8 +426,11 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
           queueMicrotask(() => this.onended?.());
           return Promise.resolve();
         });
+        playbackRate = 1;
+        src: string;
         volume = 1;
-        constructor() {
+        constructor(src = "") {
+          this.src = src;
           audioInstances.push(this);
         }
       },
@@ -471,19 +476,27 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       expect(fixture.settingsUpdates).toContainEqual({ tts_speed: 1.25 }),
     );
 
-    // Inline Preview beside Voice synthesizes via TeamHub local-tts/synthesize and plays WAV
-    fireEvent.click(within(section).getByRole("button", { name: "Preview" }));
+    // Visiting Voice Settings silently pre-warms the selected idle local model
     await waitFor(() =>
-      expect(fixture.synthesizeRequests).toContainEqual(
+      expect(fixture.actions).toContainEqual(
         expect.objectContaining({
+          action: "load",
           model_id: "kokoro-v1.0-int8",
-          voice: "zf_xiaoyi",
         }),
       ),
     );
-    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledTimes(1));
+
+    // Inline Preview beside Voice plays bundled static MP3 immediately at the selected speed
+    fireEvent.click(within(section).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(audioInstances).toHaveLength(1));
+    expect(audioInstances[0]?.src).toBe(
+      "/voice-previews/kokoro-v1.0-int8/zf_xiaoyi.mp3",
+    );
+    expect(audioInstances[0]?.playbackRate).toBeCloseTo(1.25);
     expect(audioInstances[0]?.volume).toBeCloseTo(1);
+    expect(fixture.synthesizeRequests).toHaveLength(0);
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(revokeObjectURL).not.toHaveBeenCalled();
 
     // Opening Manage… shows all local models plus the trailing System speech row in one card
     fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
@@ -1114,5 +1127,84 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       "Microsoft Zira - English (United States)",
       "Microsoft David - English (United States)",
     ]);
+  });
+
+  it("synthesizes live WAV preview for voices without a bundled static sample", async () => {
+    const createObjectURL = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:tts-live-preview");
+    const revokeObjectURL = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const audioInstances: Array<{
+      onended: (() => void) | null;
+      src: string;
+    }> = [];
+    vi.stubGlobal(
+      "Audio",
+      class FakeAudio {
+        onended: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        pause = vi.fn();
+        play = vi.fn(() => {
+          queueMicrotask(() => this.onended?.());
+          return Promise.resolve();
+        });
+        playbackRate = 1;
+        src: string;
+        volume = 1;
+        constructor(src = "") {
+          this.src = src;
+          audioInstances.push(this);
+        }
+      },
+    );
+
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_model_id: "kokoro-v1.0-int8",
+        tts_voice: "custom_clone_voice",
+      },
+      view: ttsView({
+        models: [
+          kokoroModel({
+            state: "loaded",
+            voices: [
+              {
+                id: "custom_clone_voice",
+                language: "en-US",
+                name: "Custom Clone",
+              },
+            ],
+          }),
+        ],
+      }),
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", {
+      name: "Text-to-speech",
+    });
+    const previewButton = within(section).getByRole("button", {
+      name: "Preview",
+    });
+    await waitFor(() => expect(previewButton).not.toBeDisabled());
+    fireEvent.click(previewButton);
+    await waitFor(() =>
+      expect(fixture.synthesizeRequests).toContainEqual(
+        expect.objectContaining({
+          model_id: "kokoro-v1.0-int8",
+          voice: "custom_clone_voice",
+        }),
+      ),
+    );
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledTimes(1));
+    expect(audioInstances[0]?.src).toBe("blob:tts-live-preview");
+    // Already-loaded model should not receive a redundant silent load action.
+    expect(fixture.actions).not.toContainEqual(
+      expect.objectContaining({ action: "load" }),
+    );
+    vi.unstubAllGlobals();
   });
 });

@@ -34,8 +34,10 @@ import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-ke
 import {
   readAsrEnabled,
   readLiveModeEnabled,
+  readTtsEnabled,
   subscribeAsrEnabled,
   subscribeLiveModeEnabled,
+  subscribeTtsEnabled,
   writeLiveModeEnabled,
 } from "@/features/rooms/voice-control/voice-control-storage";
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -86,11 +88,17 @@ export function VoiceModeControls(props: {
     () => readAsrEnabled(tenantId),
     () => true,
   );
-  // xAI makes Voice Mode a Live conversation when enabled; otherwise it uses ASR + TTS.
+  const ttsPreference = useSyncExternalStore(
+    subscribeTtsEnabled,
+    () => readTtsEnabled(tenantId),
+    () => true,
+  );
+  // xAI makes Voice Mode an xAI Live conversation when enabled; Standard uses cascaded Live (STT + local TTS) or dictation.
   const policy = props.policy;
   const modes: VoiceModeModes = voiceModes(policy, {
     asrEnabled: asrPreference,
     liveEnabled: livePreference,
+    ttsEnabled: ttsPreference,
   });
   const supported = modes.dictation || modes.live;
   // A deployment that runs voice offers Voice Mode before any key exists;
@@ -135,6 +143,7 @@ export function VoiceModeControls(props: {
     const preferences = {
       asrEnabled: asrPreference,
       liveEnabled: livePreference,
+      ttsEnabled: ttsPreference,
     };
     // Local speech only dictates, so with dictation off nothing waits for it.
     const answer = asrPreference
@@ -270,7 +279,9 @@ export function VoiceModeControls(props: {
               }
               enter(
                 voiceModes(next, {
+                  asrEnabled: asrPreference,
                   liveEnabled: provider === "xai" ? true : livePreference,
+                  ttsEnabled: ttsPreference,
                 }),
               );
             }}

@@ -648,4 +648,72 @@ describe("Runner Gateway local TTS", () => {
       LocalComputerOfflineError,
     );
   });
+
+  it("gates context_id on local_tts_stream by daemon version for wire backward compatibility", async () => {
+    const legacy = await connect(undefined, "0.74.0");
+    const legacyStart = legacy.gateway.streamLocalTts({
+      ...target,
+      input: "Legacy daemon clause",
+      contextId: "sess-1:turn-1",
+    });
+    const legacyReq = await legacy.nextStreamCommand();
+    expect(legacyReq.context_id).toBeUndefined();
+    await legacy.connection.receive({
+      type: "local_tts.stream_chunk",
+      ...identityOf(legacyReq),
+      seq: 0,
+      sample_rate: 48_000,
+      pcm_base64: Buffer.from([1, 2]).toString("base64"),
+    });
+    await legacy.connection.receive({
+      type: "executed",
+      kind: "local_tts_stream",
+      outcome: "succeeded",
+      ...identityOf(legacyReq),
+      sample_rate: 48_000,
+      total_bytes: 2,
+      chunk_count: 1,
+      duration_seconds: 2 / 96_000,
+      model: "moss-tts-nano-100m",
+      voice: "Zhiming",
+      requested_device: "cpu",
+      effective_device: "cpu",
+    });
+    const legacyStarted = await legacyStart;
+    await legacyStarted.stream.cancel();
+
+    for (const daemonVersion of ["0.75.0", "dev"]) {
+      const modern = await connect(undefined, daemonVersion);
+      const modernStart = modern.gateway.streamLocalTts({
+        ...target,
+        input: "Modern daemon clause",
+        contextId: "sess-1:turn-2",
+      });
+      const modernReq = await modern.nextStreamCommand();
+      expect(modernReq.context_id).toBe("sess-1:turn-2");
+      await modern.connection.receive({
+        type: "local_tts.stream_chunk",
+        ...identityOf(modernReq),
+        seq: 0,
+        sample_rate: 48_000,
+        pcm_base64: Buffer.from([3, 4]).toString("base64"),
+      });
+      await modern.connection.receive({
+        type: "executed",
+        kind: "local_tts_stream",
+        outcome: "succeeded",
+        ...identityOf(modernReq),
+        sample_rate: 48_000,
+        total_bytes: 2,
+        chunk_count: 1,
+        duration_seconds: 2 / 96_000,
+        model: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+      const modernStarted = await modernStart;
+      await modernStarted.stream.cancel();
+    }
+  });
 });

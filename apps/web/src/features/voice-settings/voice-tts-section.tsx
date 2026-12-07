@@ -70,6 +70,7 @@ import {
   type TtsPlaybackState,
   type VoiceTtsPlayer,
 } from "./voice-tts-player";
+import { staticTtsPreviewUrl } from "./voice-tts-preview-samples";
 import {
   actOnLocalComputerTts,
   configureLocalComputerTts,
@@ -752,11 +753,61 @@ export function VoiceTtsSection({
       library.selectedModel.state === "loaded"),
   );
 
+  // Silently pre-warm the active idle local TTS model while the user visits
+  // Voice Settings or switches models so Read Aloud and Live start hot.
+  const prewarmedModelRef = useRef<string | null>(null);
+  const selectedModelId = library.selectedModel?.id;
+  const selectedModelState = library.selectedModel?.state;
+  const selectedModelHasError = Boolean(library.selectedModel?.error);
+  useEffect(() => {
+    if (
+      !localSpeech ||
+      engine !== "local" ||
+      !library.canAct ||
+      !computerId ||
+      !selectedModelId ||
+      selectedModelState !== "idle" ||
+      selectedModelHasError
+    ) {
+      return;
+    }
+    const key = `${computerId}:${selectedModelId}`;
+    if (prewarmedModelRef.current === key) return;
+    prewarmedModelRef.current = key;
+    const keepLoadedSeconds =
+      settings.tts_coexist_policy === "keep_both" ? 900 : 600;
+    void actOnLocalComputerTts(client, tenantId, computerId, {
+      action: "load",
+      keep_loaded_seconds: keepLoadedSeconds,
+      model_id: selectedModelId,
+      use_gpu: settings.use_gpu,
+    }).catch(() => undefined);
+  }, [
+    client,
+    computerId,
+    engine,
+    library.canAct,
+    localSpeech,
+    selectedModelHasError,
+    selectedModelId,
+    selectedModelState,
+    settings.tts_coexist_policy,
+    settings.use_gpu,
+    tenantId,
+  ]);
+
+  const staticPreviewUrl =
+    engine === "local"
+      ? staticTtsPreviewUrl(library.selectedModel?.id, activeLocalVoiceId)
+      : undefined;
+
   const canPreview =
-    engine === "system" || (engine === "local" && localModelReady);
+    engine === "system" ||
+    Boolean(staticPreviewUrl) ||
+    (engine === "local" && localModelReady);
 
   const previewDisabledTitle =
-    engine === "local" && !localModelReady
+    engine === "local" && !canPreview
       ? computerOffline || !computerId || !localSpeech
         ? t(m.ttsPreviewNeedsOnlineComputer)
         : t(m.ttsPreviewNeedsDownload)
@@ -790,6 +841,7 @@ export function VoiceTtsSection({
         onProgress: setPlayback,
         sampleRate: library.selectedModel?.sample_rate,
         speed: displayedSpeed,
+        ...(staticPreviewUrl ? { staticPreviewUrl } : {}),
         tenantId,
         text: t(m.ttsPreviewSample),
         voice: voiceParam,
@@ -947,7 +999,7 @@ export function VoiceTtsSection({
               {t(m.modelRowLabel)}
             </p>
             <div className="flex shrink-0 items-center gap-2">
-              <div className="w-36 max-w-full flex-none">
+              <div className="w-44 max-w-full flex-none">
                 <Select
                   aria-label={t(m.modelRowLabel)}
                   className={voiceModelSelectClassName}

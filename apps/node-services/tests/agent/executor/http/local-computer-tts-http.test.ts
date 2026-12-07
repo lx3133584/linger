@@ -252,15 +252,37 @@ describe("Agent Management local-tts routes", () => {
         input: "Stream me",
         model_id: "moss-tts-nano-100m",
         voice: "Zhiming",
+        context_id: "session-1:turn-7",
       }),
     });
     expect(okRes.status).toBe(200);
+    expect(stream).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: "Stream me",
+        modelId: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        contextId: "session-1:turn-7",
+      }),
+    );
     expect(okRes.headers.get("content-type")).toBe("audio/pcm");
     expect(okRes.headers.get("x-audio-sample-rate")).toBe("48000");
     expect(okRes.headers.get("x-tts-model")).toBe("moss-tts-nano-100m");
     expect(okRes.headers.get("x-tts-voice")).toBe("Zhiming");
     const bytes = new Uint8Array(await okRes.arrayBuffer());
     expect(Array.from(bytes)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+
+    const badContextRes = await app.request(internalStreamPath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant-1",
+        owner_actor_id: "actor-1",
+        computer_id: "computer-1",
+        input: "Stream me",
+        context_id: "x".repeat(129),
+      }),
+    });
+    expect(badContextRes.status).toBe(400);
 
     const unsupportedRes = await app.request(internalStreamPath, {
       method: "POST",

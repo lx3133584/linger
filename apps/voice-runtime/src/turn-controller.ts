@@ -1,0 +1,514 @@
+import { createRequire } from "node:module";
+import { weightedSpeechLength } from "./tts-text.js";
+import type { SpeechActivity } from "./voice-activity.js";
+
+const requireNative = createRequire(import.meta.url);
+const SAMPLE_RATE_16K = 16_000;
+const SAMPLES_PER_MS_16K = SAMPLE_RATE_16K / 1_000;
+const ROLLING_WINDOW_SAMPLES = SAMPLE_RATE_16K * 8; // 8 s acoustic window
+
+/**
+ * Predicts the probability in [0, 1] that the user has finished their turn
+ * given a trailing mono 16 kHz int16 PCM window.
+ *
+ * Compatible with `@livekit/local-inference` native EOT (~10 ms) as well as
+ * Pipecat's Smart Turn v3 ONNX model.
+ */
+export interface EndOfTurnDetector {
+  predict(pcm16k: Int16Array): Promise<number>;
+}
+
+const LOCAL_INFERENCE_MAX_SAMPLES = 19_200; // 1.2 s @ 16 kHz
+
+/**
+ * Default acoustic end-of-turn detector backed by `@livekit/local-inference`
+ * running on libuv's worker thread pool (~10 ms inference, non-blocking).
+ */
+export class LocalInferenceEotDetector implements EndOfTurnDetector {
+  static prewarm(): void {
+    try {
+      const native = requireNative(
+        "@livekit/local-inference",
+      ) as typeof import("@livekit/local-inference");
+      native.initEot();
+    } catch {
+      // Fall back gracefully if native binding is unavailable in a test env.
+    }
+  }
+
+  static open(): LocalInferenceEotDetector {
+    const native = requireNative(
+      "@livekit/local-inference",
+    ) as typeof import("@livekit/local-inference");
+    return new LocalInferenceEotDetector(native.predict);
+  }
+
+  readonly #predict: (pcm: Int16Array) => Promise<number>;
+
+  constructor(predictFn: (pcm: Int16Array) => Promise<number>) {
+    this.#predict = predictFn;
+  }
+
+  async predict(pcm16k: Int16Array): Promise<number> {
+    // @livekit/local-inference accepts at most 1.2 s (19,200 samples) and
+    // evaluates the trailing acoustic contour of the utterance.
+    const window =
+      pcm16k.length > LOCAL_INFERENCE_MAX_SAMPLES
+        ? pcm16k.subarray(pcm16k.length - LOCAL_INFERENCE_MAX_SAMPLES)
+        : pcm16k;
+    const score = await this.#predict(window);
+    if (!Number.isFinite(score)) return 0.5;
+    return Math.max(0, Math.min(1, score));
+  }
+}
+
+export type TurnControllerEvent =
+  | { readonly type: "speech_started" }
+  | {
+      readonly type: "speculate";
+      readonly transcript: string;
+      readonly eotProbability: number;
+      readonly silenceMs: number;
+    }
+  | {
+      readonly type: "speculation_canceled";
+      readonly reason: "user_resumed" | "reset";
+    }
+  | {
+      readonly type: "request_final";
+    }
+  | {
+      readonly type: "commit";
+      readonly transcript: string;
+      readonly eotProbability: number;
+      readonly eouWaitMs: number;
+      readonly eotInferenceMs: number;
+    };
+
+export interface TurnControllerOptions {
+  readonly eotDetector?: EndOfTurnDetector;
+  /** Silence duration before running EOT and optionally launching speculation. */
+  readonly preemptSilenceMs?: number;
+  /** Commit threshold when EOT predicts confident turn completion (>= 0.72). */
+  readonly fastCommitSilenceMs?: number;
+  /** Commit threshold when EOT is uncertain (0.40..0.72). */
+  readonly mediumCommitSilenceMs?: number;
+  /** Commit threshold when EOT predicts mid-thought pause (< 0.40). */
+  readonly patientCommitSilenceMs?: number;
+  /** Cap wait for very short confirmations ("yes", "ok", etc.) to avoid stalls. */
+  readonly shortUtteranceSilenceMs?: number;
+  /** Minimum EOT probability required to launch preemptive LLM generation. */
+  readonly preemptMinProbability?: number;
+  /** High-confidence threshold for fast commit. */
+  readonly fastCommitProbability?: number;
+  /** Medium-confidence threshold. */
+  readonly mediumCommitProbability?: number;
+  /** Maximum additional silence to hold a turn open waiting for delayed/batch local ASR. */
+  readonly maxAsrWaitMs?: number;
+  /**
+   * When true (for segment-based local ASR such as SenseVoice/Qwen3-ASR),
+   * partials only drive live captions while commit waits for a fresh `final`
+   * covering the audio up to the current pause so trailing words are never
+   * truncated.
+   */
+  readonly requireFinalForCommit?: boolean;
+  /**
+   * Disables preemptive `speculate` events before commit. Defaults to `true`
+   * when `requireFinalForCommit` is enabled so mid-sentence breath pauses do
+   * not launch throwaway LLM turns that abort and invalidate stateful prompt
+   * caches when the user resumes speaking.
+   */
+  readonly disableSpeculation?: boolean;
+}
+
+/**
+ * Pipecat-inspired acoustic turn controller combining Silero VAD activity with
+ * neural End-of-Turn (EOT) probability and LiveKit-style preemptive generation.
+ *
+ * Advances strictly on the 16 kHz audio sample clock so deterministic unit
+ * tests and real-time benchmarks agree to the millisecond.
+ */
+export class AcousticTurnController {
+  readonly #eotDetector?: EndOfTurnDetector;
+  readonly #preemptSilenceMs: number;
+  readonly #fastCommitSilenceMs: number;
+  readonly #mediumCommitSilenceMs: number;
+  readonly #patientCommitSilenceMs: number;
+  readonly #shortUtteranceSilenceMs: number;
+  readonly #preemptMinProbability: number;
+  readonly #fastCommitProbability: number;
+  readonly #mediumCommitProbability: number;
+  readonly #maxAsrWaitMs: number;
+  readonly #requireFinalForCommit: boolean;
+  readonly #disableSpeculation: boolean;
+
+  readonly #ring = new Int16Array(ROLLING_WINDOW_SAMPLES);
+  #ringLength = 0;
+  #ringWritePos = 0;
+
+  #inTurn = false;
+  #lastSpeechSample = 0;
+  #latestTranscript = "";
+  #hasFreshFinal = false;
+  #eotEvaluatedForPause = false;
+  #eotProbability = 0.5;
+  #eotInferenceMs = 0;
+  #speculatedTranscript: string | undefined;
+  #awaitingTranscript = false;
+  #awaitingEouWaitMs = 0;
+  #awaitingEotProbability = 0.5;
+  #awaitingEotInferenceMs = 0;
+
+  constructor(options: TurnControllerOptions = {}) {
+    this.#eotDetector = options.eotDetector;
+    this.#preemptSilenceMs = options.preemptSilenceMs ?? 160;
+    this.#fastCommitSilenceMs = options.fastCommitSilenceMs ?? 180;
+    this.#mediumCommitSilenceMs = options.mediumCommitSilenceMs ?? 450;
+    this.#patientCommitSilenceMs = options.patientCommitSilenceMs ?? 900;
+    this.#shortUtteranceSilenceMs = options.shortUtteranceSilenceMs ?? 240;
+    this.#preemptMinProbability = options.preemptMinProbability ?? 0.45;
+    this.#fastCommitProbability = options.fastCommitProbability ?? 0.72;
+    this.#mediumCommitProbability = options.mediumCommitProbability ?? 0.4;
+    this.#maxAsrWaitMs = options.maxAsrWaitMs ?? 5_000;
+    this.#requireFinalForCommit = options.requireFinalForCommit ?? false;
+    this.#disableSpeculation =
+      options.disableSpeculation ?? this.#requireFinalForCommit;
+  }
+
+  get inTurn(): boolean {
+    return this.#inTurn;
+  }
+
+  get speculatedTranscript(): string | undefined {
+    return this.#speculatedTranscript;
+  }
+
+  /** Appends 16 kHz mono PCM into the rolling 8 s acoustic buffer for EOT. */
+  pushAudio16k(frame: Int16Array): void {
+    if (frame.length === 0) return;
+    if (frame.length >= ROLLING_WINDOW_SAMPLES) {
+      this.#ring.set(frame.subarray(frame.length - ROLLING_WINDOW_SAMPLES), 0);
+      this.#ringWritePos = 0;
+      this.#ringLength = ROLLING_WINDOW_SAMPLES;
+      return;
+    }
+    const firstPart = Math.min(
+      frame.length,
+      ROLLING_WINDOW_SAMPLES - this.#ringWritePos,
+    );
+    this.#ring.set(frame.subarray(0, firstPart), this.#ringWritePos);
+    const remaining = frame.length - firstPart;
+    if (remaining > 0) {
+      this.#ring.set(frame.subarray(firstPart), 0);
+    }
+    this.#ringWritePos =
+      (this.#ringWritePos + frame.length) % ROLLING_WINDOW_SAMPLES;
+    this.#ringLength = Math.min(
+      ROLLING_WINDOW_SAMPLES,
+      this.#ringLength + frame.length,
+    );
+  }
+
+  /** Updates the latest ASR transcript (partial or final) for the active turn. */
+  updateTranscript(text: string): void {
+    const trimmed = text.trim();
+    if (trimmed) {
+      this.#latestTranscript = trimmed;
+    }
+  }
+
+  /**
+   * Feeds a transcript update and immediately emits a commit when the turn
+   * already passed its silence threshold while waiting for delayed/batch ASR.
+   */
+  onTranscript(
+    text: string,
+    options?: { readonly isFinal?: boolean },
+  ): TurnControllerEvent[] {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+    const isFinal = options?.isFinal ?? false;
+    this.#latestTranscript = trimmed;
+    if (isFinal) {
+      this.#hasFreshFinal = true;
+    }
+
+    if (this.#awaitingTranscript) {
+      if (this.#requireFinalForCommit && !isFinal) {
+        return [];
+      }
+      const eotProbability = this.#awaitingEotProbability;
+      const eouWaitMs = this.#awaitingEouWaitMs;
+      const eotInferenceMs = this.#awaitingEotInferenceMs;
+      this.#inTurn = false;
+      this.#latestTranscript = "";
+      this.#hasFreshFinal = false;
+      this.#eotEvaluatedForPause = false;
+      this.#speculatedTranscript = undefined;
+      this.#awaitingTranscript = false;
+      return [
+        {
+          type: "commit",
+          transcript: trimmed,
+          eotProbability,
+          eouWaitMs,
+          eotInferenceMs,
+        },
+      ];
+    }
+
+    // When a final arrives mid-pause after EOT already evaluated, launch
+    // speculation on the complete final text while waiting for commit unless
+    // speculation is disabled to protect stateful prompt caches.
+    if (
+      !this.#disableSpeculation &&
+      this.#inTurn &&
+      this.#requireFinalForCommit &&
+      isFinal &&
+      this.#eotEvaluatedForPause &&
+      this.#speculatedTranscript === undefined &&
+      this.#eotProbability >= this.#preemptMinProbability
+    ) {
+      this.#speculatedTranscript = trimmed;
+      return [
+        {
+          type: "speculate",
+          transcript: trimmed,
+          eotProbability: this.#eotProbability,
+          silenceMs: 0,
+        },
+      ];
+    }
+
+    return [];
+  }
+
+  /**
+   * Resolves a pending `request_final` flush when the ASR stream confirms
+   * finalization with no additional `final` text (e.g. noise or empty decode).
+   */
+  onFinalizationAck(): TurnControllerEvent[] {
+    if (!this.#inTurn || !this.#awaitingTranscript) return [];
+    const fallbackTranscript = this.#latestTranscript;
+    const eotProbability = this.#awaitingEotProbability;
+    const eouWaitMs = this.#awaitingEouWaitMs;
+    const eotInferenceMs = this.#awaitingEotInferenceMs;
+    this.#inTurn = false;
+    this.#latestTranscript = "";
+    this.#hasFreshFinal = false;
+    this.#eotEvaluatedForPause = false;
+    this.#speculatedTranscript = undefined;
+    this.#awaitingTranscript = false;
+    if (!fallbackTranscript) return [];
+    return [
+      {
+        type: "commit",
+        transcript: fallbackTranscript,
+        eotProbability,
+        eouWaitMs,
+        eotInferenceMs,
+      },
+    ];
+  }
+
+  /**
+   * Flushes an active utterance when the user mutes the microphone so the turn
+   * commits cleanly instead of waiting indefinitely for silence frames.
+   */
+  flushOnMute(): TurnControllerEvent[] {
+    if (!this.#inTurn) return [];
+    if (this.#requireFinalForCommit && !this.#hasFreshFinal) {
+      if (this.#awaitingTranscript) return [];
+      this.#awaitingTranscript = true;
+      this.#awaitingEouWaitMs = 0;
+      this.#awaitingEotProbability = 1;
+      this.#awaitingEotInferenceMs = 0;
+      return [{ type: "request_final" }];
+    }
+    const committed = this.#latestTranscript;
+    this.#inTurn = false;
+    this.#latestTranscript = "";
+    this.#hasFreshFinal = false;
+    this.#eotEvaluatedForPause = false;
+    this.#speculatedTranscript = undefined;
+    this.#awaitingTranscript = false;
+    if (!committed) return [];
+    return [
+      {
+        type: "commit",
+        transcript: committed,
+        eotProbability: 1,
+        eouWaitMs: 0,
+        eotInferenceMs: 0,
+      },
+    ];
+  }
+
+  /** Resets active turn state (e.g. after barge-in or session reset). */
+  reset(): TurnControllerEvent[] {
+    const events: TurnControllerEvent[] = [];
+    if (this.#speculatedTranscript !== undefined) {
+      events.push({ type: "speculation_canceled", reason: "reset" });
+    }
+    this.#inTurn = false;
+    this.#latestTranscript = "";
+    this.#hasFreshFinal = false;
+    this.#eotEvaluatedForPause = false;
+    this.#eotProbability = 0.5;
+    this.#eotInferenceMs = 0;
+    this.#speculatedTranscript = undefined;
+    this.#awaitingTranscript = false;
+    return events;
+  }
+
+  /**
+   * Advances the turn state machine with one Silero VAD observation.
+   */
+  async onVadActivity(
+    activity: SpeechActivity,
+  ): Promise<TurnControllerEvent[]> {
+    const events: TurnControllerEvent[] = [];
+
+    if (activity.speech) {
+      if (!this.#inTurn) {
+        this.#inTurn = true;
+        this.#latestTranscript = "";
+        this.#hasFreshFinal = false;
+        this.#awaitingTranscript = false;
+        events.push({ type: "speech_started" });
+      } else if (this.#speculatedTranscript !== undefined) {
+        this.#speculatedTranscript = undefined;
+        events.push({ type: "speculation_canceled", reason: "user_resumed" });
+      }
+      this.#hasFreshFinal = false;
+      this.#awaitingTranscript = false;
+      this.#lastSpeechSample = activity.throughSample;
+      this.#eotEvaluatedForPause = false;
+      return events;
+    }
+
+    if (!this.#inTurn) return events;
+
+    const silenceMs = Math.max(
+      0,
+      (activity.throughSample - this.#lastSpeechSample) / SAMPLES_PER_MS_16K,
+    );
+
+    if (!this.#eotEvaluatedForPause && silenceMs >= this.#preemptSilenceMs) {
+      this.#eotEvaluatedForPause = true;
+      if (this.#eotDetector && this.#ringLength > 0) {
+        const started = performance.now();
+        this.#eotProbability = await this.#eotDetector.predict(
+          this.#snapshotAudioWindow(),
+        );
+        this.#eotInferenceMs = performance.now() - started;
+      } else {
+        this.#eotProbability = 0.6;
+        this.#eotInferenceMs = 0;
+      }
+    }
+
+    const commitTargetMs = this.#resolveCommitSilenceMs(
+      this.#eotProbability,
+      this.#latestTranscript,
+    );
+
+    const transcriptReady =
+      this.#latestTranscript.length > 0 &&
+      (!this.#requireFinalForCommit || this.#hasFreshFinal);
+
+    const isShortUtterance =
+      this.#latestTranscript.length > 0 &&
+      weightedSpeechLength(this.#latestTranscript) <= 14;
+    const preemptFloor = isShortUtterance
+      ? Math.min(this.#preemptMinProbability, 0.35)
+      : this.#preemptMinProbability;
+    if (
+      !this.#disableSpeculation &&
+      this.#eotEvaluatedForPause &&
+      this.#speculatedTranscript === undefined &&
+      transcriptReady &&
+      this.#eotProbability >= preemptFloor &&
+      silenceMs < commitTargetMs
+    ) {
+      this.#speculatedTranscript = this.#latestTranscript;
+      events.push({
+        type: "speculate",
+        transcript: this.#latestTranscript,
+        eotProbability: this.#eotProbability,
+        silenceMs,
+      });
+    }
+
+    if (this.#eotEvaluatedForPause && silenceMs >= commitTargetMs) {
+      const committed = this.#latestTranscript;
+      const eotProbability = this.#eotProbability;
+      const eotInferenceMs = this.#eotInferenceMs;
+      if (transcriptReady) {
+        this.#inTurn = false;
+        this.#latestTranscript = "";
+        this.#hasFreshFinal = false;
+        this.#eotEvaluatedForPause = false;
+        this.#speculatedTranscript = undefined;
+        this.#awaitingTranscript = false;
+        events.push({
+          type: "commit",
+          transcript: committed,
+          eotProbability,
+          eouWaitMs: Math.round(silenceMs),
+          eotInferenceMs,
+        });
+      } else if (silenceMs < commitTargetMs + this.#maxAsrWaitMs) {
+        // Hold the turn open for delayed/batch local ASR (e.g. SenseVoice or
+        // Qwen3-ASR) so the full utterance finishes decoding before commit.
+        if (!this.#awaitingTranscript) {
+          this.#awaitingTranscript = true;
+          this.#awaitingEouWaitMs = Math.round(silenceMs);
+          this.#awaitingEotProbability = eotProbability;
+          this.#awaitingEotInferenceMs = eotInferenceMs;
+          if (this.#requireFinalForCommit) {
+            events.push({ type: "request_final" });
+          }
+        }
+      } else {
+        // Sustained silence with no fresh final transcript from ASR.
+        this.#inTurn = false;
+        this.#latestTranscript = "";
+        this.#hasFreshFinal = false;
+        this.#eotEvaluatedForPause = false;
+        this.#speculatedTranscript = undefined;
+        this.#awaitingTranscript = false;
+      }
+    }
+
+    return events;
+  }
+
+  #resolveCommitSilenceMs(probability: number, transcript: string): number {
+    if (probability >= this.#fastCommitProbability) {
+      return this.#fastCommitSilenceMs;
+    }
+    const isShortUtterance =
+      (!this.#requireFinalForCommit || this.#hasFreshFinal) &&
+      transcript.length > 0 &&
+      weightedSpeechLength(transcript) <= 14;
+    if (isShortUtterance && probability >= 0.35) {
+      return this.#shortUtteranceSilenceMs;
+    }
+    if (probability >= this.#mediumCommitProbability) {
+      return this.#mediumCommitSilenceMs;
+    }
+    return this.#patientCommitSilenceMs;
+  }
+
+  #snapshotAudioWindow(): Int16Array {
+    if (this.#ringLength < ROLLING_WINDOW_SAMPLES) {
+      return this.#ring.slice(0, this.#ringLength);
+    }
+    const out = new Int16Array(ROLLING_WINDOW_SAMPLES);
+    const tail = ROLLING_WINDOW_SAMPLES - this.#ringWritePos;
+    out.set(this.#ring.subarray(this.#ringWritePos), 0);
+    out.set(this.#ring.subarray(0, this.#ringWritePos), tail);
+    return out;
+  }
+}

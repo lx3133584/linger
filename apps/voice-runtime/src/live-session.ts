@@ -9,6 +9,10 @@ export interface LiveSetup {
   instructions: string;
   tools: LiveTool[];
   history: Array<{ role: "user" | "assistant"; text: string }>;
+  tenantId?: string;
+  ownerActorId?: string;
+  agentActorId?: string;
+  liveEngine?: "xai" | "cascaded";
 }
 
 export interface LiveFunctionCall {

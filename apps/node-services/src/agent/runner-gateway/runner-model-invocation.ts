@@ -2,6 +2,7 @@ import { isBackgroundModelCall, type ModelLease } from "../../model-tasks.js";
 import { modelInvokeInputIncludesCached } from "../../usage-totals.js";
 import type {
   ModelInvoke,
+  ModelInvokeDelta,
   ModelInvoked,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -66,6 +67,8 @@ export interface RunnerModelInvokeRequest {
   };
   /** Aborting stops waiting, including in the queue; the Daemon is not told. */
   readonly signal: AbortSignal;
+  /** Optional streaming callback invoked as raw text deltas arrive from the Daemon. */
+  readonly onDelta?: (delta: string) => void;
 }
 
 export type RunnerModelInvokeOutcome = Omit<
@@ -111,6 +114,7 @@ interface InFlightCall {
   waiter?: {
     readonly signal: AbortSignal;
     readonly onAbort: () => void;
+    readonly onDelta?: (delta: string) => void;
     resolve(outcome: RunnerModelInvokeOutcome): void;
     reject(error: unknown): void;
   };
@@ -183,6 +187,18 @@ export class RunnerModelInvocation {
       return await outcome;
     } finally {
       if (!sent) lease.release({ outcome: "not_sent" });
+    }
+  }
+
+  /** Advisory: streamed text delta for an in-flight model invocation. */
+  receiveModelInvokeDelta(runnerId: string, envelope: ModelInvokeDelta): void {
+    const call = this.#inFlight.get(envelope.invoke_id);
+    if (call?.runnerId !== runnerId || !call.waiter?.onDelta) return;
+    if (!envelope.delta) return;
+    try {
+      call.waiter.onDelta(envelope.delta);
+    } catch {
+      // Delta observers are advisory and never disrupt the invocation lifecycle.
     }
   }
 
@@ -303,6 +319,9 @@ export class RunnerModelInvocation {
       computerId,
       connectionEpoch,
     );
+    const includeStreamDeltas =
+      request.onDelta !== undefined &&
+      connections.supportsModelInvokeDelta(computerId, connectionEpoch);
     const reasoningEffort =
       request.reasoningEffort === "none" &&
       !connections.supportsModelInvokeNoneEffort(computerId, connectionEpoch)
@@ -331,6 +350,7 @@ export class RunnerModelInvocation {
         : {}),
       ...(request.sessionKey ? { session_key: request.sessionKey } : {}),
       ...(includeWakeLocalModel ? { wake_local_model: wakeLocalModel } : {}),
+      ...(includeStreamDeltas ? { stream_deltas: true } : {}),
       timeout_ms: request.timeoutMs,
       ...(request.maxOutputChars === undefined
         ? {}
@@ -412,6 +432,32 @@ export class RunnerModelInvocation {
         if (!call?.waiter) return;
         call.waiter = undefined;
         reject(signal.reason ?? new Error("Model invocation was abandoned"));
+        // Stop abandoned interactive calls (such as barged-in voice_live turns)
+        // on the Computer so they free the model queue immediately instead of
+        // blocking the replacement turn.
+        if (
+          !call.yieldable &&
+          !call.yielding &&
+          this.owners
+            .connections()
+            .supportsModelInvokeCancel(call.runnerId, call.connectionEpoch)
+        ) {
+          call.yielding = true;
+          const cancelCommand = parseAgentToDaemonEnvelope({
+            type: "cancel",
+            target: "model_invoke",
+            protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
+            command_id: this.context.createId(),
+            invoke_id: command.invoke_id,
+            runner_id: call.runnerId,
+            connection_epoch: call.connectionEpoch,
+            reason: "scheduler_yield",
+          });
+          this.owners
+            .connections()
+            .sendToCurrentRunner(cancelCommand)
+            .catch(() => undefined);
+        }
       };
       const { kind, priority } = request.queue;
       const requestedModel = command.model ?? request.model;
@@ -426,7 +472,13 @@ export class RunnerModelInvocation {
         lease,
         timer,
         yielding: false,
-        waiter: { signal, onAbort, resolve, reject },
+        waiter: {
+          signal,
+          onAbort,
+          ...(request.onDelta ? { onDelta: request.onDelta } : {}),
+          resolve,
+          reject,
+        },
       });
       signal.addEventListener("abort", onAbort, { once: true });
       if (signal.aborted) onAbort();

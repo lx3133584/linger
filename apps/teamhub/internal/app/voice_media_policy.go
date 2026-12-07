@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -54,18 +55,20 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 	localSpeechAvailable := available && speech.LocalSpeechAvailable
 	localSpeechReady := available && speech.LocalSpeechReady
 	live := available && xai.Source != voicekey.SourceNone
+	cascadedLive := transcription && speech.Dispatch != nil && speech.Dispatch.Tts != nil && speech.Dispatch.Tts.Engine == voice.TtsEngineLocal
 	sonioxStatus, xaiStatus := voiceProviderKeyModel(soniox), voiceProviderKeyModel(xai)
 	response := httpapi.VoiceMediaPolicy{
-		LiveSupported:        &live,
-		LiveEnabled:          &live,
-		VoiceMediaSupported:  transcription,
-		ActiveSpeechProvider: &activeProvider,
-		LocalSpeechEnabled:   &localSpeechEnabled,
-		LocalSpeechAvailable: &localSpeechAvailable,
-		LocalSpeechReady:     &localSpeechReady,
-		VoiceAvailable:       &available,
-		SonioxKey:            &sonioxStatus,
-		XaiKey:               &xaiStatus,
+		LiveSupported:         &live,
+		CascadedLiveSupported: &cascadedLive,
+		LiveEnabled:           &live,
+		VoiceMediaSupported:   transcription,
+		ActiveSpeechProvider:  &activeProvider,
+		LocalSpeechEnabled:    &localSpeechEnabled,
+		LocalSpeechAvailable:  &localSpeechAvailable,
+		LocalSpeechReady:      &localSpeechReady,
+		VoiceAvailable:        &available,
+		SonioxKey:             &sonioxStatus,
+		XaiKey:                &xaiStatus,
 	}
 	if policy.LivekitRoomID != "" {
 		response.ActiveRoomId = &policy.LivekitRoomID

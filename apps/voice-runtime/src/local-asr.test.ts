@@ -1263,4 +1263,45 @@ describe("LocalASRProvider", () => {
       vi.useRealTimers();
     }
   });
+
+  it("drops buffered speech when discardPending is called so trailing silence emits no duplicate final", async () => {
+    const events: ASREvent[] = [];
+    let finalTranscribeCalls = 0;
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      preRollMs: 0,
+      segmentCloseMs: 200,
+      turnEndMs: 400,
+      partialIntervalMs: 300,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (!input.partial) finalTranscribeCalls += 1;
+        return { text: "Do you have some background of me." };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const event of stream.events()) {
+        events.push(event);
+      }
+    })();
+
+    // Speak long enough for a partial, leaving the segment still open.
+    await sendChunked(stream, makePcm(450, 8_000));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events.some((e) => e.kind === "partial")).toBe(true);
+
+    // Caller commits the turn on the partial and discards pending local ASR audio.
+    stream.discardPending?.();
+
+    // Subsequent silence after reply finishes must not flush the old segment.
+    await sendChunked(stream, makePcm(500, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    expect(finalTranscribeCalls).toBe(0);
+    expect(events.filter((e) => e.kind === "final")).toHaveLength(0);
+  });
 });

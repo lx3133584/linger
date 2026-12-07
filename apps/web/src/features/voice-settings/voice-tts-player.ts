@@ -31,6 +31,8 @@ export interface TtsPlayOptions {
   readonly onProgress?: (state: TtsPlaybackState) => void;
   readonly sampleRate?: number;
   readonly speed: number;
+  /** Optional bundled static audio clip URL for instant zero-cold-start preview. */
+  readonly staticPreviewUrl?: string;
   readonly tenantId?: string;
   readonly text: string;
   readonly useGpu?: boolean;
@@ -426,19 +428,22 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
     });
   }
 
-  async function playLocalChunk(
-    response: TeamHubLocalTtsSynthesizeResponse,
+  async function playAudioUrl(
+    url: string,
     runId: number,
+    audioOptions?: {
+      readonly playbackRate?: number;
+      readonly revokeOnCleanup?: boolean;
+    },
   ): Promise<void> {
     if (runId !== activeRunId) return;
     cleanupAudio();
-    const url = decodeBase64AudioToBlobUrl(
-      response.audio_wav_base64,
-      response.content_type || "audio/wav",
-    );
-    activeObjectUrl = url;
+    activeObjectUrl = audioOptions?.revokeOnCleanup ? url : null;
     const audio = new Audio(url);
     audio.volume = currentVolume;
+    if (audioOptions?.playbackRate !== undefined) {
+      audio.playbackRate = audioOptions.playbackRate;
+    }
     activeAudio = audio;
 
     await new Promise<void>((resolve, reject) => {
@@ -472,6 +477,18 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
         finish(err instanceof Error ? err : new Error("Audio playback failed"));
       });
     });
+  }
+
+  async function playLocalChunk(
+    response: TeamHubLocalTtsSynthesizeResponse,
+    runId: number,
+  ): Promise<void> {
+    if (runId !== activeRunId) return;
+    const url = decodeBase64AudioToBlobUrl(
+      response.audio_wav_base64,
+      response.content_type || "audio/wav",
+    );
+    await playAudioUrl(url, runId, { revokeOnCleanup: true });
   }
 
   async function playSystemSpeech(
@@ -661,6 +678,40 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
       activeOnProgress = undefined;
       throw new Error("TTS_ENGINE_UNAVAILABLE");
     }
+
+    if (options.staticPreviewUrl) {
+      let fallbackToLive = false;
+      try {
+        options.onProgress?.({ status: "playing" });
+        await playAudioUrl(options.staticPreviewUrl, runId, {
+          playbackRate: clamp(options.speed, 0.5, 2.0),
+          revokeOnCleanup: false,
+        });
+        return;
+      } catch (error) {
+        if (
+          runId !== activeRunId ||
+          (error instanceof DOMException &&
+            (error.name === "AbortError" || error.name === "NotAllowedError"))
+        ) {
+          throw error;
+        }
+        if (options.client && options.tenantId && options.computerId) {
+          fallbackToLive = true;
+        } else {
+          throw error;
+        }
+      } finally {
+        if (!fallbackToLive && runId === activeRunId) {
+          paused = false;
+          activeEngine = null;
+          activeDevice = undefined;
+          activeOnProgress = undefined;
+          options.onProgress?.({ status: "idle" });
+        }
+      }
+    }
+
     if (!options.client || !options.tenantId || !options.computerId) {
       activeEngine = null;
       activeOnProgress = undefined;

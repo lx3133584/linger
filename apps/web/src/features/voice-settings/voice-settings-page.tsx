@@ -560,7 +560,7 @@ export function VoiceSettingsPage() {
                   {t(m.modelRowLabel)}
                 </p>
                 <div className="flex shrink-0 items-center gap-2">
-                  <div className="w-36 max-w-full flex-none">
+                  <div className="w-44 max-w-full flex-none">
                     <Select
                       aria-label={t(m.modelRowLabel)}
                       className={voiceModelSelectClassName}

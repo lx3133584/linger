@@ -1721,6 +1721,7 @@ const (
 	ModelCallKindMemory       ModelCallKind = "memory"
 	ModelCallKindProfile      ModelCallKind = "profile"
 	ModelCallKindVoiceAsk     ModelCallKind = "voice_ask"
+	ModelCallKindVoiceLive    ModelCallKind = "voice_live"
 	ModelCallKindWiki         ModelCallKind = "wiki"
 )
 
@@ -1740,6 +1741,8 @@ func (e ModelCallKind) Valid() bool {
 	case ModelCallKindProfile:
 		return true
 	case ModelCallKindVoiceAsk:
+		return true
+	case ModelCallKindVoiceLive:
 		return true
 	case ModelCallKindWiki:
 		return true
@@ -3730,6 +3733,28 @@ type UpdateDocumentBlockSemanticOperation struct {
 	StableBlockId DocumentInternalId `json:"stable_block_id"`
 }
 
+// VoiceLiveLlmStreamRequest defines model for VoiceLiveLlmStreamRequest.
+type VoiceLiveLlmStreamRequest struct {
+	AgentActorId *string `json:"agent_actor_id,omitempty"`
+	Input        string  `json:"input"`
+	Instructions string  `json:"instructions"`
+	OwnerActorId *string `json:"owner_actor_id,omitempty"`
+
+	// SessionKey Optional stateful Runtime thread key reused across Live turns.
+	SessionKey *string                       `json:"session_key,omitempty"`
+	TenantId   string                        `json:"tenant_id"`
+	TimeoutMs  *int                          `json:"timeout_ms,omitempty"`
+	Tools      *[]VoiceLiveLlmToolDefinition `json:"tools,omitempty"`
+	TurnKey    string                        `json:"turn_key"`
+}
+
+// VoiceLiveLlmToolDefinition defines model for VoiceLiveLlmToolDefinition.
+type VoiceLiveLlmToolDefinition struct {
+	Description string                 `json:"description"`
+	Name        string                 `json:"name"`
+	Parameters  map[string]interface{} `json:"parameters"`
+}
+
 // VoiceWorkersReconcileResult defines model for VoiceWorkersReconcileResult.
 type VoiceWorkersReconcileResult struct {
 	// Ready Every worker the effective keys require is ready to take a job.
@@ -3989,6 +4014,9 @@ type QueryPersonalKnowledgeJSONRequestBody = PersonalKnowledgeQueryRequest
 
 // StartMemoryRebuildJSONRequestBody defines body for StartMemoryRebuild for application/json ContentType.
 type StartMemoryRebuildJSONRequestBody = MemoryRebuildRequest
+
+// StreamVoiceLiveLlmJSONRequestBody defines body for StreamVoiceLiveLlm for application/json ContentType.
+type StreamVoiceLiveLlmJSONRequestBody = VoiceLiveLlmStreamRequest
 
 // TranscribeLocalAsrJSONRequestBody defines body for TranscribeLocalAsr for application/json ContentType.
 type TranscribeLocalAsrJSONRequestBody = LocalAsrTranscribeRequest
@@ -4999,6 +5027,11 @@ type ClientInterface interface {
 
 	StartMemoryRebuild(ctx context.Context, body StartMemoryRebuildJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// StreamVoiceLiveLlmWithBody request with any body
+	StreamVoiceLiveLlmWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	StreamVoiceLiveLlm(ctx context.Context, body StreamVoiceLiveLlmJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// TranscribeLocalAsrWithBody request with any body
 	TranscribeLocalAsrWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -5477,6 +5510,30 @@ func (c *Client) StartMemoryRebuildWithBody(ctx context.Context, contentType str
 
 func (c *Client) StartMemoryRebuild(ctx context.Context, body StartMemoryRebuildJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewStartMemoryRebuildRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StreamVoiceLiveLlmWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStreamVoiceLiveLlmRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StreamVoiceLiveLlm(ctx context.Context, body StreamVoiceLiveLlmJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStreamVoiceLiveLlmRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -6877,6 +6934,46 @@ func NewStartMemoryRebuildRequestWithBody(server string, contentType string, bod
 	}
 
 	operationPath := fmt.Sprintf("/internal/v1/rebuild")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewStreamVoiceLiveLlmRequest calls the generic StreamVoiceLiveLlm builder with application/json body
+func NewStreamVoiceLiveLlmRequest(server string, body StreamVoiceLiveLlmJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewStreamVoiceLiveLlmRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewStreamVoiceLiveLlmRequestWithBody generates requests for StreamVoiceLiveLlm with any type of body
+func NewStreamVoiceLiveLlmRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/internal/v1/voice/live-llm/stream")
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -8683,6 +8780,11 @@ type ClientWithResponsesInterface interface {
 
 	StartMemoryRebuildWithResponse(ctx context.Context, body StartMemoryRebuildJSONRequestBody, reqEditors ...RequestEditorFn) (*StartMemoryRebuildResponse, error)
 
+	// StreamVoiceLiveLlmWithBodyWithResponse request with any body
+	StreamVoiceLiveLlmWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StreamVoiceLiveLlmResponse, error)
+
+	StreamVoiceLiveLlmWithResponse(ctx context.Context, body StreamVoiceLiveLlmJSONRequestBody, reqEditors ...RequestEditorFn) (*StreamVoiceLiveLlmResponse, error)
+
 	// TranscribeLocalAsrWithBodyWithResponse request with any body
 	TranscribeLocalAsrWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TranscribeLocalAsrResponse, error)
 
@@ -9368,6 +9470,39 @@ func (r StartMemoryRebuildResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r StartMemoryRebuildResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type StreamVoiceLiveLlmResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON405      *ErrorResponse
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r StreamVoiceLiveLlmResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StreamVoiceLiveLlmResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r StreamVoiceLiveLlmResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -10781,6 +10916,23 @@ func (c *ClientWithResponses) StartMemoryRebuildWithResponse(ctx context.Context
 	return ParseStartMemoryRebuildResponse(rsp)
 }
 
+// StreamVoiceLiveLlmWithBodyWithResponse request with arbitrary body returning *StreamVoiceLiveLlmResponse
+func (c *ClientWithResponses) StreamVoiceLiveLlmWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StreamVoiceLiveLlmResponse, error) {
+	rsp, err := c.StreamVoiceLiveLlmWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStreamVoiceLiveLlmResponse(rsp)
+}
+
+func (c *ClientWithResponses) StreamVoiceLiveLlmWithResponse(ctx context.Context, body StreamVoiceLiveLlmJSONRequestBody, reqEditors ...RequestEditorFn) (*StreamVoiceLiveLlmResponse, error) {
+	rsp, err := c.StreamVoiceLiveLlm(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStreamVoiceLiveLlmResponse(rsp)
+}
+
 // TranscribeLocalAsrWithBodyWithResponse request with arbitrary body returning *TranscribeLocalAsrResponse
 func (c *ClientWithResponses) TranscribeLocalAsrWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TranscribeLocalAsrResponse, error) {
 	rsp, err := c.TranscribeLocalAsrWithBody(ctx, contentType, body, reqEditors...)
@@ -11949,6 +12101,53 @@ func ParseStartMemoryRebuildResponse(rsp *http.Response) (*StartMemoryRebuildRes
 			return nil, err
 		}
 		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStreamVoiceLiveLlmResponse parses an HTTP response from a StreamVoiceLiveLlmWithResponse call
+func ParseStreamVoiceLiveLlmResponse(rsp *http.Response) (*StreamVoiceLiveLlmResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StreamVoiceLiveLlmResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 

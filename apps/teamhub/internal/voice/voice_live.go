@@ -1037,14 +1037,28 @@ func (s *Service) LiveContext(ctx context.Context, voiceSessionID string, connec
 	if err != nil {
 		return teamhubinternal.VoiceLiveContext{}, fmt.Errorf("read live call Documents: %w", err)
 	}
+	userMemory := voicelive.UserMemory{
+		Name: user.DisplayName, Markdown: user.Markdown, OwnAddresses: ownAddresses, SentTo: sentTo,
+	}
+	instructions := voicelive.Instructions(session.Agent.DisplayName, roomLabel, userMemory)
+	liveEngine := teamhubinternal.Xai
+	if session.LiveEngine == voicemedia.LiveEngineCascaded {
+		instructions = voicelive.CascadedInstructions(session.Agent.DisplayName, roomLabel, userMemory)
+		liveEngine = teamhubinternal.Cascaded
+	}
+	tenantID := session.TenantID
+	ownerActorID := session.HumanActorID
+	agentActorID := session.Agent.ID
 	response := teamhubinternal.VoiceLiveContext{
 		RoomId: session.RoomID, AgentName: session.Agent.DisplayName,
-		Instructions: voicelive.Instructions(session.Agent.DisplayName, roomLabel, voicelive.UserMemory{
-			Name: user.DisplayName, Markdown: user.Markdown, OwnAddresses: ownAddresses, SentTo: sentTo,
-		}) + voicelive.CallDocumentsNote(documents),
-		History: make([]teamhubinternal.VoiceLiveContextMessage, 0, len(history)),
-		Tools:   make([]teamhubinternal.VoiceLiveTool, 0, len(voicelive.Tools)),
-		Client:  liveContextClient(session),
+		Instructions: instructions + voicelive.CallDocumentsNote(documents),
+		History:      make([]teamhubinternal.VoiceLiveContextMessage, 0, len(history)),
+		Tools:        make([]teamhubinternal.VoiceLiveTool, 0, len(voicelive.Tools)),
+		Client:       liveContextClient(session),
+		LiveEngine:   &liveEngine,
+		TenantId:     &tenantID,
+		OwnerActorId: &ownerActorID,
+		AgentActorId: &agentActorID,
 	}
 	for _, message := range history {
 		response.History = append(response.History, teamhubinternal.VoiceLiveContextMessage{

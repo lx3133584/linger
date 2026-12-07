@@ -2,6 +2,7 @@ package native
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,6 +72,9 @@ type AntigravityModelCall struct {
 	OutputSchema   json.RawMessage
 	Effort         string
 	MaxOutputChars int
+	// OnDelta, when non-nil, receives streamed reply text deltas as Antigravity
+	// emits them.
+	OnDelta func(string)
 }
 
 // AntigravityModelAnswer is the final message of a session turn and the
@@ -110,6 +114,7 @@ type AntigravityModelSessions struct {
 type antigravityModelSession struct {
 	key            string
 	signature      string
+	structured     bool
 	apiKeyFallback bool
 	opTemp         *localworkspace.OperationTemp
 	proc           *antigravityPrintProcess
@@ -125,6 +130,10 @@ type antigravityModelSession struct {
 
 func antigravityModelSessionSignature(runtime AntigravityModelRuntime, call AntigravityModelCall) string {
 	digest := sha256.New()
+	modePart := "text"
+	if len(bytes.TrimSpace(call.OutputSchema)) > 0 {
+		modePart = "structured"
+	}
 	parts := []string{
 		runtime.Executable,
 		runtime.Version,
@@ -133,6 +142,7 @@ func antigravityModelSessionSignature(runtime AntigravityModelRuntime, call Anti
 		runtime.AuthFingerprint,
 		localworkspace.EnvLookup(runtime.Environment, "GEMINI_API_KEY"),
 		localworkspace.EnvLookup(runtime.Environment, "GOOGLE_API_KEY"),
+		modePart,
 		call.Instructions,
 		string(call.OutputSchema),
 		antigravityPrintEffort(call.Effort),
@@ -416,8 +426,9 @@ func startAntigravityModelSession(
 		cleanupEarly("")
 		return nil, fmt.Errorf("locate Daemon executable for Antigravity model session hooks: %w", err)
 	}
+	structured := len(bytes.TrimSpace(call.OutputSchema)) > 0
 	hooksDir := filepath.Join(sessionDir, "antigravity-hooks")
-	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe, true); err != nil {
+	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe, structured); err != nil {
 		cleanupEarly(hooksDir)
 		return nil, err
 	}
@@ -438,11 +449,14 @@ func startAntigravityModelSession(
 		})
 		return releaseErr
 	}
-	schemaPath := filepath.Join(sessionDir, "schema.json")
-	if err := privatefs.WriteFile(schemaPath, call.OutputSchema, true); err != nil {
-		_ = releaseResources()
-		_ = opTemp.Close()
-		return nil, fmt.Errorf("write Antigravity session schema: %w", err)
+	schemaPath := ""
+	if structured {
+		schemaPath = filepath.Join(sessionDir, "schema.json")
+		if err := privatefs.WriteFile(schemaPath, call.OutputSchema, true); err != nil {
+			_ = releaseResources()
+			_ = opTemp.Close()
+			return nil, fmt.Errorf("write Antigravity session schema: %w", err)
+		}
 	}
 	logger := runtime.Logger
 	if logger == nil {
@@ -464,6 +478,7 @@ func startAntigravityModelSession(
 	return &antigravityModelSession{
 		key:            call.Session,
 		signature:      signature,
+		structured:     structured,
 		apiKeyFallback: apiKeyFallback,
 		opTemp:         opTemp,
 		proc:           proc,
@@ -515,7 +530,7 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 		return AntigravityModelAnswer{}, 0, s.failureError(ctx, "", err)
 	}
 
-	turnStream := readAntigravityTurnStream(s.reader, call.MaxOutputChars, true, func() {
+	turnStream := readAntigravityTurnStream(s.reader, call.MaxOutputChars, true, s.structured, call.OnDelta, func() {
 		go s.proc.stop()
 	})
 	if turnStream.model != "" {
@@ -554,7 +569,7 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 	if !strings.EqualFold(finalResult.Status, "SUCCESS") {
 		return answer, deltaUsage.totalInputTokens(), s.failureError(ctx, finalResult.Error, nil)
 	}
-	output, extractErr := extractAntigravityResultOutput(finalResult, true, streamed)
+	output, extractErr := extractAntigravityResultOutput(finalResult, s.structured, streamed)
 	if extractErr != nil {
 		return answer, deltaUsage.totalInputTokens(), &AntigravityModelFailureError{Message: extractErr.Error()}
 	}

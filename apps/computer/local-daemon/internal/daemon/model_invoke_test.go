@@ -23,10 +23,12 @@ import (
 
 // fakeModelInvoker holds each call until release or cancellation.
 type fakeModelInvoker struct {
-	mu       sync.Mutex
-	started  chan provider.ModelInvokeRequest
-	release  chan struct{}
-	requests []provider.ModelInvokeRequest
+	mu              sync.Mutex
+	started         chan provider.ModelInvokeRequest
+	release         chan struct{}
+	requests        []provider.ModelInvokeRequest
+	deltas          []string
+	statefulSession bool
 }
 
 func newFakeModelInvoker() *fakeModelInvoker {
@@ -42,9 +44,15 @@ func (f *fakeModelInvoker) Invoke(ctx context.Context, request provider.ModelInv
 	f.started <- request
 	select {
 	case <-f.release:
+		if request.OnDelta != nil {
+			for _, chunk := range f.deltas {
+				request.OnDelta(chunk)
+			}
+		}
 		return provider.ModelInvokeResult{
 			Outcome: provider.ModelInvokeCompleted, Text: `{"answer":"ok"}`, Model: "fixture-model", RuntimeVersion: "0.166.0",
-			Usage: &provider.ModelInvokeUsage{InputTokens: 10, CachedInputTokens: 2, OutputTokens: 3},
+			Usage:           &provider.ModelInvokeUsage{InputTokens: 10, CachedInputTokens: 2, OutputTokens: 3},
+			StatefulSession: f.statefulSession,
 		}
 	case <-ctx.Done():
 		return provider.ModelInvokeResult{Outcome: provider.ModelInvokeCanceled, Reason: "Model invocation was canceled"}
@@ -1113,5 +1121,80 @@ func TestModelInvokeSetsPiNativeJSONSchemaOnlyForLlamaCppModels(t *testing.T) {
 	d.applyLocalModelPiProfile(&runSpec)
 	if runSpec.LocalEngine != "polystrata" {
 		t.Fatalf("applyLocalModelPiProfile LocalEngine = %q, want polystrata", runSpec.LocalEngine)
+	}
+}
+
+func TestModelInvokeStreamsDeltasWhenAdvertised(t *testing.T) {
+	invoker := newFakeModelInvoker()
+	invoker.deltas = []string{`{"speech":"Hi`, `, friend."}`}
+	close(invoker.release)
+	stream := &fakeStream{}
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.WaitForOperations)
+
+	// Without welcome feature gate, stream_deltas must emit no model_invoke.delta frames.
+	d.modelInvokeDelta.Store(false)
+	cmdNoGate := modelInvokeCommand("invoke-delta-off", map[string]any{"stream_deltas": true})
+	if err := d.handleModelInvoke(context.Background(), stream, cmdNoGate); err != nil {
+		t.Fatal(err)
+	}
+	waitForModelInvoked(t, stream, "invoke-delta-off")
+	for _, ev := range stream.snapshotEvents() {
+		if ev.Type == protocol.EventModelInvokeDelta {
+			t.Fatalf("unexpected delta emitted without feature gate: %s", string(ev.Payload))
+		}
+	}
+
+	// With welcome feature gate enabled, deltas stream in order before executed.
+	d.modelInvokeDelta.Store(true)
+	cmdOn := modelInvokeCommand("invoke-delta-on", map[string]any{"stream_deltas": true})
+	if err := d.handleModelInvoke(context.Background(), stream, cmdOn); err != nil {
+		t.Fatal(err)
+	}
+	waitForModelInvoked(t, stream, "invoke-delta-on")
+	var gotDeltas []string
+	var gotSeqs []float64
+	for _, ev := range stream.snapshotEvents() {
+		if ev.Type != protocol.EventModelInvokeDelta {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["invoke_id"] != "invoke-delta-on" {
+			continue
+		}
+		gotDeltas = append(gotDeltas, payload["delta"].(string))
+		gotSeqs = append(gotSeqs, payload["seq"].(float64))
+	}
+	if !slices.Equal(gotDeltas, invoker.deltas) || !slices.Equal(gotSeqs, []float64{0, 1}) {
+		t.Fatalf("streamed deltas=%v seqs=%v, want deltas=%v seqs=[0 1]", gotDeltas, gotSeqs, invoker.deltas)
+	}
+
+	// stateful_session is sent only when both StatefulSession and modelInvokeDelta are true.
+	invoker.statefulSession = true
+	d.modelInvokeDelta.Store(false)
+	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-stateful-off", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if payload := waitForModelInvoked(t, stream, "invoke-stateful-off"); payload["stateful_session"] != nil {
+		t.Fatalf("unexpected stateful_session without feature gate: %v", payload)
+	}
+	d.modelInvokeDelta.Store(true)
+	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-stateful-on", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if payload := waitForModelInvoked(t, stream, "invoke-stateful-on"); payload["stateful_session"] != true {
+		t.Fatalf("expected stateful_session=true with feature gate: %v", payload)
 	}
 }

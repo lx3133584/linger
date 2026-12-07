@@ -96,6 +96,7 @@ func invokeAntigravityModel(
 			Effort:         effort,
 			OutputSchema:   schema,
 			MaxOutputChars: request.MaxOutputChars,
+			OnDelta:        request.OnDelta,
 		},
 	)
 	reportedModel := cmp.Or(model, requestedModel, installed.DefaultModel)
@@ -131,7 +132,7 @@ func (m ModelInvoker) antigravitySessionInvoke(
 ) (ModelInvokeResult, bool) {
 	sessions := m.AntigravitySessions
 	if sessions == nil || sessions.Root == "" || request.SessionKey == "" || request.RuntimeType != "antigravity" ||
-		request.Mode != ModelInvokeStructured || request.Instructions == "" {
+		(request.Mode != ModelInvokeStructured && request.Mode != ModelInvokeText) || request.Instructions == "" {
 		return ModelInvokeResult{}, false
 	}
 	scratch := filepath.Join(sessions.Root, "tmp")
@@ -148,6 +149,10 @@ func (m ModelInvoker) antigravitySessionInvoke(
 	requestedModel := antigravityRequestedModel(request.Model)
 	effectiveModel := cmp.Or(requestedModel, installed.DefaultModel)
 	effort := antigravityModelInvokeEffort(installed.Models, effectiveModel, request.ReasoningEffort)
+	var schema json.RawMessage
+	if request.Mode == ModelInvokeStructured {
+		schema = request.OutputSchema
+	}
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
 	answer, err := sessions.Run(invokeCtx, native.AntigravityModelRuntime{
@@ -162,9 +167,10 @@ func (m ModelInvoker) antigravitySessionInvoke(
 		Session:        request.SessionKey,
 		Instructions:   request.Instructions,
 		Input:          request.Input,
-		OutputSchema:   request.OutputSchema,
+		OutputSchema:   schema,
 		Effort:         effort,
 		MaxOutputChars: request.MaxOutputChars,
+		OnDelta:        request.OnDelta,
 	})
 	model := cmp.Or(answer.Model, requestedModel, installed.DefaultModel)
 	answerOut := max(answer.Output, 0)
@@ -210,10 +216,11 @@ func (m ModelInvoker) antigravitySessionInvoke(
 		}, true
 	}
 	return ModelInvokeResult{
-		Outcome: ModelInvokeCompleted,
-		Text:    answer.Text,
-		Model:   model,
-		Usage:   nonZeroModelInvokeUsage(answerUsage),
+		Outcome:         ModelInvokeCompleted,
+		Text:            answer.Text,
+		Model:           model,
+		Usage:           nonZeroModelInvokeUsage(answerUsage),
+		StatefulSession: true,
 	}, true
 }
 

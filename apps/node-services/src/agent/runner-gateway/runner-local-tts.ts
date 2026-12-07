@@ -23,6 +23,7 @@ import { logAgentEvent } from "../observability/agent-log.js";
 import {
   FIRST_LOCAL_TTS_STREAM_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
+  FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION,
   isComputerVersionAtLeast,
   LocalComputerCapabilityError,
   LocalComputerNotFoundError,
@@ -82,6 +83,7 @@ export interface LocalTtsSynthesizeCommand {
   readonly useGpu?: boolean;
   readonly keepLoadedSeconds?: number;
   readonly instructions?: string;
+  readonly contextId?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -110,6 +112,7 @@ export interface LocalTtsStreamCommand {
   readonly useGpu?: boolean;
   readonly keepLoadedSeconds?: number;
   readonly instructions?: string;
+  readonly contextId?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -356,6 +359,13 @@ export class RunnerLocalTts {
       ...(command.instructions === undefined
         ? {}
         : { instructions: command.instructions }),
+      ...(command.contextId !== undefined &&
+      isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION,
+      )
+        ? { context_id: command.contextId }
+        : {}),
     });
     const signal = command.signal;
     let onAbort: (() => void) | undefined;
@@ -455,6 +465,13 @@ export class RunnerLocalTts {
       ...(command.instructions === undefined
         ? {}
         : { instructions: command.instructions }),
+      ...(command.contextId !== undefined &&
+      isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION,
+      )
+        ? { context_id: command.contextId }
+        : {}),
     });
 
     const signal = command.signal;

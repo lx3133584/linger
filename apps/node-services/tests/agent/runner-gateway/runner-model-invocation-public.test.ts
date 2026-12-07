@@ -1856,4 +1856,119 @@ describe("RunnerGateway model invocation", () => {
       connection.disconnect();
     }
   });
+
+  it("gates stream_deltas behind 0.75.0 and forwards model_invoke.delta frames to onDelta", async () => {
+    const current = await connect({
+      ...invokingHello(),
+      daemon_version: "0.75.0",
+    });
+    try {
+      const received: string[] = [];
+      const pending = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          queue: queued("voice_live"),
+          onDelta: (delta) => received.push(delta),
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(current.peer)).toHaveLength(1),
+      );
+      const cmd = sentInvocations(current.peer)[0]!;
+      expect(cmd.stream_deltas).toBe(true);
+
+      await current.connection.receive({
+        type: "model_invoke.delta",
+        command_id: cmd.command_id,
+        runner_id: "runner-local",
+        invoke_id: cmd.invoke_id,
+        seq: 1,
+        delta: '{"speech":"Hi',
+      });
+      await current.connection.receive({
+        type: "model_invoke.delta",
+        command_id: cmd.command_id,
+        runner_id: "runner-local",
+        invoke_id: cmd.invoke_id,
+        seq: 2,
+        delta: ' there"}',
+      });
+      expect(received).toEqual(['{"speech":"Hi', ' there"}']);
+
+      await invoked(current.connection, cmd);
+      await expect(pending).resolves.toMatchObject({ outcome: "completed" });
+    } finally {
+      current.connection.disconnect();
+    }
+
+    const legacy = await connect({
+      ...invokingHello(),
+      daemon_version: "0.74.0",
+    });
+    try {
+      const pending = legacy.gateway.invokeModel(
+        "runner-local",
+        request({
+          queue: queued("voice_live"),
+          onDelta: () => undefined,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(legacy.peer)).toHaveLength(1),
+      );
+      expect(sentInvocations(legacy.peer)[0]!.stream_deltas).toBeUndefined();
+      await invoked(legacy.connection, sentInvocations(legacy.peer)[0]!);
+      await pending;
+    } finally {
+      legacy.connection.disconnect();
+    }
+  });
+
+  it("cancels an abandoned interactive voice_live invocation on the Computer so a replacement turn is not blocked", async () => {
+    const current = await connect();
+    try {
+      const abort = new AbortController();
+      const first = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          input: "first turn",
+          queue: queued("voice_live"),
+          signal: abort.signal,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(current.peer)).toHaveLength(1),
+      );
+      const firstCmd = sentInvocations(current.peer)[0]!;
+
+      const second = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          input: "barge-in replacement",
+          queue: queued("voice_live"),
+        }),
+      );
+      abort.abort(new Error("barge-in"));
+      await expect(first).rejects.toThrow("barge-in");
+
+      await vi.waitFor(() => expect(sentCancels(current.peer)).toHaveLength(1));
+      expect(sentCancels(current.peer)[0]).toMatchObject({
+        type: "cancel",
+        target: "model_invoke",
+        invoke_id: firstCmd.invoke_id,
+        reason: "scheduler_yield",
+      });
+
+      await invoked(current.connection, firstCmd, "canceled");
+      await vi.waitFor(() =>
+        expect(sentInvocations(current.peer)).toHaveLength(2),
+      );
+      const secondCmd = sentInvocations(current.peer)[1]!;
+      expect(secondCmd.input).toBe("barge-in replacement");
+      await invoked(current.connection, secondCmd);
+      await expect(second).resolves.toMatchObject({ outcome: "completed" });
+    } finally {
+      current.connection.disconnect();
+    }
+  });
 });

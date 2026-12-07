@@ -2637,6 +2637,39 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("rebuffers after a real streaming underrun instead of flushing single frames immediately", async () => {
+    const test = await harness();
+    test.source().queueFrames = true;
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: pcm(4_800) },
+      );
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(10));
+    // Wait past the 200 ms playout window so playoutEndsAt elapses (true underrun).
+    test.source().queued = 0;
+    await new Promise((resolve) => setTimeout(resolve, 230));
+    // A single 20 ms frame after a true underrun waits in the prebuffer cushion.
+    test.session().emit({ type: "audio_delta", pcm: pcm(480) });
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    expect(test.source().frames).toHaveLength(10);
+    // Refilling the 200 ms prebuffer flushes immediately without waiting for the timer.
+    test.session().emit({ type: "audio_delta", pcm: pcm(4_320) });
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(20));
+    test
+      .session()
+      .emit(
+        { type: "audio_done" },
+        { type: "response_finished", canceled: false },
+      );
+    test.source().queued = 0;
+    await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    await test.shutdown();
+  });
+
   it("discards audio captured while muted and resets foreground level calibration on unmute", async () => {
     const test = await harness();
     // Loud initial turn (marker 1 = -20 dBFS) calibrates the listening gate to -32 dBFS.
@@ -3451,6 +3484,44 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("keeps waiting past 3 s once response_started has arrived so updates cannot preempt a slow LLM turn", async () => {
+    const test = await harness({ toolOutput: started });
+    await handedOff(test);
+    test.session().emit(
+      { type: "speech_started", itemId: "item-slow" },
+      {
+        type: "transcript_completed",
+        itemId: "item-slow",
+        text: "Yes, send it now.",
+      },
+      { type: "response_started" },
+    );
+    // A background task completes while the user's turn is already in flight
+    // waiting on the foreground LLM before its first token/tool call.
+    const pollsBefore = test.client.listLiveTasks.mock.calls.length;
+    test.setTasks([done()]);
+    await vi.waitFor(() =>
+      expect(test.client.listLiveTasks.mock.calls.length).toBeGreaterThan(
+        pollsBefore,
+      ),
+    );
+    // Wait past the 3 s replyStartWaitMs window; tell() must still hold off.
+    await new Promise((resolve) => setTimeout(resolve, 3_250));
+    expect(test.session().tell).not.toHaveBeenCalled();
+    // Once the user's reply finishes, the queued update is noted and told cleanly.
+    test
+      .session()
+      .emit(
+        { type: "text_delta", text: "Sent.", update: false },
+        { type: "audio_started", update: false },
+        { type: "audio_delta", pcm: pcm(480) },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.session().note).toHaveBeenCalled());
+    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
+    await test.shutdown();
+  }, 10_000);
+
   it("tells again an update the user talked over before it was heard", async () => {
     const test = await harness({ toolOutput: started });
     await handedOff(test);
@@ -3495,6 +3566,58 @@ describe("LiveVoiceWorker background work", () => {
     // Told once, however long it keeps waiting for the call to end.
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(test.session().tell).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("immediately settles reply_done when a turn hits a provider_error without producing output", async () => {
+    const test = await harness();
+    test.session().emit(
+      { type: "speech_started", itemId: "item-err" },
+      {
+        type: "transcript_completed",
+        itemId: "item-err",
+        text: "What is the weather?",
+      },
+      { type: "response_started" },
+      {
+        type: "provider_error",
+        code: "invalid_output",
+        detail: "Model output rejected",
+      },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() => expect(test.ofType("user_turn")).toHaveLength(1));
+    const turnId = test.ofType("user_turn")[0]!.turn_id;
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_done")).toContainEqual({
+        type: "reply_done",
+        turn_id: turnId,
+        text: "",
+      }),
+    );
+    expect(test.ofType("session_failure")).toEqual([]);
+    await test.shutdown();
+  });
+
+  it("immediately emits session_failure when provider_error reports an unavailable runtime", async () => {
+    const test = await harness();
+    test.session().emit(
+      { type: "speech_started", itemId: "item-offline" },
+      { type: "transcript_completed", itemId: "item-offline", text: "Hello?" },
+      { type: "response_started" },
+      {
+        type: "provider_error",
+        code: "computer_offline",
+        detail: "The owner's Local Computer is offline",
+      },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.ofType("session_failure")).toContainEqual({
+        type: "session_failure",
+        code: "computer_offline",
+      }),
+    );
     await test.shutdown();
   });
 });

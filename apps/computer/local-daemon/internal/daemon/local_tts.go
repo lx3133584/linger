@@ -424,6 +424,7 @@ func (d *Daemon) handleLocalTtsStreamCommand(parentCtx, streamCtx context.Contex
 		UseGPU:            request.UseGpu,
 		KeepLoadedSeconds: request.KeepLoadedSeconds,
 		Instructions:      request.Instructions,
+		ContextID:         request.ContextID,
 	}, func(meta localmodels.TtsStreamMeta, pcm []byte) error {
 		frame := wire.CapabilityLocalTtsStreamChunk{
 			ProtocolVersion: request.ProtocolVersion,
