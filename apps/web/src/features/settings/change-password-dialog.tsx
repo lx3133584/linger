@@ -19,6 +19,7 @@ export function ChangePasswordDialog({
   changePassword,
   onChanged,
   onClose,
+  requiresCurrentPassword = true,
 }: {
   changePassword: (input: {
     currentPassword: string;
@@ -26,10 +27,12 @@ export function ChangePasswordDialog({
   }) => Promise<void>;
   onChanged: () => void;
   onClose: () => void;
+  /** False where the desktop app supplies the password it keeps. */
+  requiresCurrentPassword?: boolean;
 }) {
   const t = useT();
   const formId = useId();
-  const currentPasswordRef = useRef<HTMLInputElement>(null);
+  const firstFieldRef = useRef<HTMLInputElement>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -43,14 +46,14 @@ export function ChangePasswordDialog({
   });
   const mismatch = confirmation.length > 0 && confirmation !== newPassword;
   const canSubmit =
-    currentPassword.length > 0 &&
+    (!requiresCurrentPassword || currentPassword.length > 0) &&
     newPassword.length > 0 &&
     confirmation.length > 0 &&
     !mismatch &&
     !mutation.isPending;
 
   useEffect(() => {
-    currentPasswordRef.current?.focus();
+    firstFieldRef.current?.focus();
   }, []);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -94,18 +97,21 @@ export function ChangePasswordDialog({
     >
       <form className="px-5 py-4" id={formId} onSubmit={handleSubmit}>
         <fieldset className="space-y-4" disabled={mutation.isPending}>
-          <PasswordField
-            autoComplete="current-password"
-            inputRef={currentPasswordRef}
-            label={t(accountSettingsMessages.currentPassword)}
-            onChange={(value) => {
-              resetFailure();
-              setCurrentPassword(value);
-            }}
-            value={currentPassword}
-          />
+          {requiresCurrentPassword ? (
+            <PasswordField
+              autoComplete="current-password"
+              inputRef={firstFieldRef}
+              label={t(accountSettingsMessages.currentPassword)}
+              onChange={(value) => {
+                resetFailure();
+                setCurrentPassword(value);
+              }}
+              value={currentPassword}
+            />
+          ) : null}
           <PasswordField
             autoComplete="new-password"
+            inputRef={requiresCurrentPassword ? undefined : firstFieldRef}
             label={t(accountSettingsMessages.newPassword)}
             onChange={(value) => {
               resetFailure();

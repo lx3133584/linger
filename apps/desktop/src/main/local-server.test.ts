@@ -49,6 +49,7 @@ import {
   LocalServerModule,
   MIN_MACOS,
   anotherMeMissing,
+  changeOwnerEmail,
   changeOwnerPassword,
   checkLocation,
   computerNotOnline,
@@ -10282,6 +10283,7 @@ const passwordTeamhub = (
             })
           : new Response("{}", { status: 401 });
       case "/v0/account/password":
+      case "/v0/account/email":
         return change();
       default:
         return new Response(null, { status: 204 });
@@ -10352,7 +10354,11 @@ describe("changeOwnerPassword", () => {
         fetcher as typeof fetch,
       );
       await expect(failure).rejects.toEqual(
-        new PasswordChangeError(status, message),
+        new PasswordChangeError(
+          status,
+          message,
+          (body as { error?: { code?: string } }).error?.code,
+        ),
       );
       // The session opened for it is still logged out.
       expect(String(fetcher.mock.calls.at(-1)![0])).toBe(
@@ -10374,6 +10380,58 @@ describe("changeOwnerPassword", () => {
     ).rejects.toBeInstanceOf(LocalServerUnverifiedError);
     expect(sentPassword(fetcher, "old password 1")).toBe(false);
     expect(sentPassword(fetcher, "new password 2")).toBe(false);
+  });
+});
+
+describe("changeOwnerEmail", () => {
+  it("changes it with the saved password in a session of its own", async () => {
+    const fetcher = passwordTeamhub("saved password 1", () =>
+      Response.json({ email: "me@example.com" }),
+    );
+    await expect(
+      changeOwnerEmail(
+        server(WEB_ORIGIN),
+        "owner@linger.local",
+        "saved password 1",
+        "me@example.com",
+        fetcher as typeof fetch,
+      ),
+    ).resolves.toBe("me@example.com");
+    const calls = fetcher.mock.calls.map(([url, init]) => ({
+      url: String(url),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    }));
+    expect(calls.map((call) => call.url)).toEqual([
+      `${TEAMHUB}/v0/local/identity`,
+      `${TEAMHUB}/v0/auth/login`,
+      `${TEAMHUB}/v0/account/email`,
+      `${TEAMHUB}/v0/auth/logout`,
+    ]);
+    expect(calls[2]!.body).toEqual({
+      current_password: "saved password 1",
+      new_email: "me@example.com",
+    });
+  });
+
+  it("returns TeamHub's code when it refuses the email", async () => {
+    const fetcher = passwordTeamhub("saved password 1", () =>
+      Response.json(
+        { error: { code: "EMAIL_ALREADY_IN_USE" } },
+        { status: 409 },
+      ),
+    );
+    await expect(
+      changeOwnerEmail(
+        server(WEB_ORIGIN),
+        "owner@linger.local",
+        "saved password 1",
+        "taken@example.com",
+        fetcher as typeof fetch,
+      ),
+    ).rejects.toMatchObject({ code: "EMAIL_ALREADY_IN_USE", status: 409 });
+    expect(String(fetcher.mock.calls.at(-1)![0])).toBe(
+      `${TEAMHUB}/v0/auth/logout`,
+    );
   });
 });
 

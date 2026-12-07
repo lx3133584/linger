@@ -7,12 +7,13 @@ import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   syncDesktopLocalAccountEmail,
+  requireDesktopLocalAccountChange,
   syncDesktopLocalAccountPassword,
+  useDesktopLocalAccount,
 } from "@/features/auth/desktop-local-account";
 import {
   teamHubIdentityQueryKey,
   teamHubSessionQueryKey,
-  tenantActorsQueryKey,
 } from "@/features/rooms/room-queries";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
@@ -31,7 +32,6 @@ import {
 import { accountSettingsMessages } from "./account-settings.messages";
 import { ApiKeysSettings } from "./api-keys-settings";
 import { ChangeAccountDialog } from "./change-account-dialog";
-import { ChangeDisplayNameDialog } from "./change-display-name-dialog";
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { SettingsPageHeading } from "./settings-page-heading";
 import { settingsMessages } from "./settings.messages";
@@ -43,10 +43,20 @@ export function AccountSettingsPage() {
   const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
   const accountQuery = useQuery(accountProfileQueryOptions(client, tenantId));
-  const [editNameOpen, setEditNameOpen] = useState(false);
   const [changeAccountOpen, setChangeAccountOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  // In the desktop app on this computer's Linger, the desktop changes the
+  // password and email with the password it keeps, which the person may
+  // never have seen; elsewhere TeamHub asks for the current one.
+  const desktopAccount = useDesktopLocalAccount();
+  const savedPassword =
+    desktopAccount?.changePassword && desktopAccount.changeEmail
+      ? {
+          changeEmail: desktopAccount.changeEmail,
+          changePassword: desktopAccount.changePassword,
+        }
+      : undefined;
 
   return (
     <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
@@ -84,10 +94,6 @@ export function AccountSettingsPage() {
             setStatusMessage(null);
             setChangePasswordOpen(true);
           }}
-          onEditNameClick={() => {
-            setStatusMessage(null);
-            setEditNameOpen(true);
-          }}
           tenantId={tenantId}
         />
       )}
@@ -104,45 +110,25 @@ export function AccountSettingsPage() {
 
       <ApiKeysSettings />
 
-      {editNameOpen && accountQuery.data ? (
-        <ChangeDisplayNameDialog
-          currentName={accountQuery.data.name}
-          onClose={() => setEditNameOpen(false)}
-          onSaved={(next) => {
-            queryClient.setQueryData(accountProfileQueryKey(tenantId), next);
-            setStatusMessage(t(accountSettingsMessages.displayNameUpdated));
-            void Promise.all([
-              queryClient.invalidateQueries({
-                queryKey: teamHubIdentityQueryKey,
-              }),
-              queryClient.invalidateQueries({
-                queryKey: tenantActorsQueryKey(tenantId),
-              }),
-            ]);
-          }}
-          saveDisplayName={(name) =>
-            teamHubData(
-              client.api.PATCH("/v0/tenants/{tenantId}/account-profile", {
-                params: { path: { tenantId } },
-                body: { name },
-              }),
-            )
-          }
-        />
-      ) : null}
-
       {changeAccountOpen && accountQuery.data ? (
         <ChangeAccountDialog
-          changeEmail={({ currentPassword, newEmail }) =>
-            teamHubData(
+          changeEmail={async ({ currentPassword, newEmail }) => {
+            if (savedPassword) {
+              await requireDesktopLocalAccountChange(
+                savedPassword.changeEmail(newEmail),
+              );
+              return { email: newEmail };
+            }
+            return teamHubData(
               client.api.POST("/v0/account/email", {
                 body: {
                   current_password: currentPassword,
                   new_email: newEmail,
                 },
               }),
-            )
-          }
+            );
+          }}
+          requiresCurrentPassword={!savedPassword}
           currentEmail={accountQuery.data.email}
           isDefaultEmail={isDefaultLoginEmail(accountQuery.data.email)}
           onChanged={(email) => {
@@ -173,6 +159,12 @@ export function AccountSettingsPage() {
       {changePasswordOpen ? (
         <ChangePasswordDialog
           changePassword={async ({ currentPassword, newPassword }) => {
+            if (savedPassword) {
+              await requireDesktopLocalAccountChange(
+                savedPassword.changePassword(newPassword),
+              );
+              return;
+            }
             await teamHubDone(
               client.api.POST("/v0/account/password", {
                 body: {
@@ -187,6 +179,7 @@ export function AccountSettingsPage() {
             setStatusMessage(t(accountSettingsMessages.passwordChanged))
           }
           onClose={() => setChangePasswordOpen(false)}
+          requiresCurrentPassword={!savedPassword}
         />
       ) : null}
     </div>

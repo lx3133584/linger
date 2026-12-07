@@ -39,6 +39,8 @@ const fixture = async (
     signInWithAccount?: () => Promise<void>;
     syncAccountEmail?: () => Promise<void>;
     syncAccountPassword?: (password: string) => Promise<void>;
+    changePassword?: (password: string) => Promise<void>;
+    changeAccountEmail?: (email: string) => Promise<void>;
   } = {},
   options: {
     config?: Partial<DesktopConfig>;
@@ -74,6 +76,10 @@ const fixture = async (
     syncAccountEmail: vi.fn(localServer.syncAccountEmail ?? (async () => {})),
     syncAccountPassword: vi.fn(
       localServer.syncAccountPassword ?? (async () => {}),
+    ),
+    changePassword: vi.fn(localServer.changePassword ?? (async () => {})),
+    changeAccountEmail: vi.fn(
+      localServer.changeAccountEmail ?? (async () => {}),
     ),
   };
   let updateState: UpdateState = { kind: "idle" };
@@ -318,6 +324,45 @@ describe("DesktopIpcModule local account", () => {
         "another-password-123",
       ),
     ).toBeUndefined();
+    await f.host.stop("quit");
+  });
+
+  it("changes the password and email with the saved password and returns TeamHub's refusal", async () => {
+    const f = await fixture();
+    expect(
+      await f.invoke(IPC.localAccountChangePassword, undefined, "next pass 1"),
+    ).toEqual({ ok: true });
+    expect(f.local.changePassword).toHaveBeenCalledWith("next pass 1");
+    expect(
+      await f.invoke(
+        IPC.localAccountChangeEmail,
+        undefined,
+        " me@example.com ",
+      ),
+    ).toEqual({ ok: true });
+    expect(f.local.changeAccountEmail).toHaveBeenCalledWith("me@example.com");
+    f.local.changeAccountEmail.mockRejectedValueOnce(
+      Object.assign(new Error("Couldn't change the sign-in email (409)."), {
+        code: "EMAIL_ALREADY_IN_USE",
+        status: 409,
+      }),
+    );
+    expect(
+      await f.invoke(
+        IPC.localAccountChangeEmail,
+        undefined,
+        "taken@example.com",
+      ),
+    ).toEqual({
+      ok: false,
+      code: "EMAIL_ALREADY_IN_USE",
+      message: "Couldn't change the sign-in email (409).",
+      status: 409,
+    });
+    expect(
+      await f.invoke(IPC.localAccountChangePassword, undefined, ""),
+    ).toEqual({ ok: false, message: "Enter a value." });
+    expect(f.local.changePassword).toHaveBeenCalledTimes(1);
     await f.host.stop("quit");
   });
 

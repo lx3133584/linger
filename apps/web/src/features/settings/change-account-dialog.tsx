@@ -28,6 +28,7 @@ export function ChangeAccountDialog({
   isDefaultEmail,
   onChanged,
   onClose,
+  requiresCurrentPassword = true,
 }: {
   changeEmail: (input: {
     currentPassword: string;
@@ -37,6 +38,8 @@ export function ChangeAccountDialog({
   isDefaultEmail: boolean;
   onChanged: (email: string) => void;
   onClose: () => void;
+  /** False where the desktop app supplies the password it keeps. */
+  requiresCurrentPassword?: boolean;
 }) {
   const t = useT();
   const formId = useId();
@@ -65,7 +68,7 @@ export function ChangeAccountDialog({
 
   const canSubmit =
     newEmail.trim().length > 0 &&
-    currentPassword.length > 0 &&
+    (!requiresCurrentPassword || currentPassword.length > 0) &&
     !mutation.isPending;
 
   function resetFailure() {
@@ -87,7 +90,7 @@ export function ChangeAccountDialog({
       emailRef.current?.focus();
       return;
     }
-    if (!currentPassword) return;
+    if (requiresCurrentPassword && !currentPassword) return;
     setValidationError("");
     mutation.mutate(normalized);
   }
@@ -172,37 +175,42 @@ export function ChangeAccountDialog({
             />
           </label>
 
-          <label className="block">
-            <span className="mb-1.5 block text-sm font-medium text-foreground">
-              {t(accountSettingsMessages.currentPassword)}
-            </span>
-            <div className="relative">
-              <input
-                aria-label={t(accountSettingsMessages.currentPassword)}
-                autoComplete="current-password"
-                className="ui-field-control w-full pr-10 disabled:cursor-not-allowed disabled:bg-app-surface-soft"
-                onChange={(event) => {
-                  resetFailure();
-                  setCurrentPassword(event.target.value);
-                }}
-                type={showPassword ? "text" : "password"}
-                value={currentPassword}
-              />
-              <button
-                aria-label={t(
-                  showPassword
-                    ? accountSettingsMessages.hidePassword
-                    : accountSettingsMessages.showPassword,
-                )}
-                aria-pressed={showPassword}
-                className="absolute right-1.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => setShowPassword((value) => !value)}
-                type="button"
-              >
-                <Icon icon={showPassword ? ViewOffIcon : ViewIcon} size={16} />
-              </button>
-            </div>
-          </label>
+          {requiresCurrentPassword ? (
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-medium text-foreground">
+                {t(accountSettingsMessages.currentPassword)}
+              </span>
+              <div className="relative">
+                <input
+                  aria-label={t(accountSettingsMessages.currentPassword)}
+                  autoComplete="current-password"
+                  className="ui-field-control w-full pr-10 disabled:cursor-not-allowed disabled:bg-app-surface-soft"
+                  onChange={(event) => {
+                    resetFailure();
+                    setCurrentPassword(event.target.value);
+                  }}
+                  type={showPassword ? "text" : "password"}
+                  value={currentPassword}
+                />
+                <button
+                  aria-label={t(
+                    showPassword
+                      ? accountSettingsMessages.hidePassword
+                      : accountSettingsMessages.showPassword,
+                  )}
+                  aria-pressed={showPassword}
+                  className="absolute right-1.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => setShowPassword((value) => !value)}
+                  type="button"
+                >
+                  <Icon
+                    icon={showPassword ? ViewOffIcon : ViewIcon}
+                    size={16}
+                  />
+                </button>
+              </div>
+            </label>
+          ) : null}
 
           <p className="rounded-lg bg-muted/55 px-3 py-2.5 text-xs leading-[18px] text-muted-foreground">
             {t(accountSettingsMessages.changeAccountNote)}
