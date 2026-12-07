@@ -1,5 +1,6 @@
 import {
   Alert02Icon,
+  ArrowRight01Icon,
   InformationCircleIcon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
@@ -28,6 +29,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
+import { AutoHeight } from "@/components/ui/auto-height";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -1070,10 +1072,10 @@ function Library({
     canManageAgents &&
     piReady &&
     (status?.direct_pi === true || !status?.mode || status.mode === "local");
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const [selectedVariants, setSelectedVariants] = useState<
-    Record<string, string>
-  >({});
+  // Each row opens and closes on its own.
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [failure, setFailure] = useState<{
     code?: string;
     modelId: string;
@@ -1153,14 +1155,7 @@ function Library({
     [view],
   );
   const sections = useMemo(() => buildModelGroups(entries), [entries]);
-  const availableCatalog = useMemo(
-    () => [
-      ...sections.available,
-      ...sections.downloadOnly,
-      ...sections.unavailable,
-    ],
-    [sections.available, sections.downloadOnly, sections.unavailable],
-  );
+  const [blockedOpen, setBlockedOpen] = useState(false);
   const find = (modelId: string) =>
     entries.find((entry) => entry.model.id === modelId);
   const mutationKey = localModelActionMutationKey(tenantId, computerId);
@@ -1378,7 +1373,6 @@ function Library({
       (!pendingLoadInFlight &&
         (target.status === "failed" ||
           target.status === "available" ||
-          target.status === "download_only" ||
           target.status === "unavailable"))
     ) {
       setPendingSwitch(null);
@@ -1641,11 +1635,7 @@ function Library({
     !isModelSelected(entry);
 
   const renderModelGroup = (group: ModelCardGroup, inSpotlight = false) => {
-    const selectedId = selectedVariants[group.key];
-    const entry =
-      (selectedId
-        ? group.variants.find((variant) => variant.model.id === selectedId)
-        : undefined) ?? group.defaultEntry;
+    const entry = group.defaultEntry;
     const modelId = entry.model.id;
     const selectedForAgents = isModelSelected(entry);
     const canUseForAgents = canUseModelForAgents(entry);
@@ -1667,7 +1657,7 @@ function Library({
         computer={computer}
         disabled={offline || readOnly || switching || busy(modelId)}
         entry={entry}
-        expanded={expandedKey === group.key}
+        expanded={expandedKeys.has(group.key)}
         inSpotlight={inSpotlight}
         isLocalDesktop={isLocalDesktop}
         key={group.key}
@@ -1685,21 +1675,13 @@ function Library({
         onDownload={() => act({ action: "download", modelId })}
         onForceLoad={() => act({ action: "load", force: true, modelId })}
         onLoad={() => load(entry)}
-        onRecheck={!offline && !readOnly ? onRefresh : undefined}
         onRemove={() => setDialog({ kind: "remove", modelId })}
-        onSelectVariant={
-          group.variants.length > 1
-            ? (nextModelId) =>
-                setSelectedVariants((current) => ({
-                  ...current,
-                  [group.key]: nextModelId,
-                }))
-            : undefined
-        }
         onToggle={() =>
-          setExpandedKey((current) =>
-            current === group.key ? null : group.key,
-          )
+          setExpandedKeys((current) => {
+            const next = new Set(current);
+            if (!next.delete(group.key)) next.add(group.key);
+            return next;
+          })
         }
         onUnload={() => unload(entry)}
         onUpdateDriver={
@@ -1716,12 +1698,9 @@ function Library({
         onUseForAgents={
           canUseForAgents ? () => switchForAgents(entry) : undefined
         }
-        rechecking={rechecking}
         requested={requests.get(modelId)}
         selectedForAgents={selectedForAgents}
-        showEngineBadge={sections.showEngineBadge}
         switchingForAgents={switchingModelId === modelId}
-        variants={group.variants}
         view={view}
       />
     );
@@ -1733,19 +1712,8 @@ function Library({
   }
 
   const showSpotlight = !blocker && !spotlightDismissed;
-  const spotlightEntry = sections.spotlight
-    ? ((selectedVariants[sections.spotlight.key]
-        ? sections.spotlight.variants.find(
-            (variant) =>
-              variant.model.id === selectedVariants[sections.spotlight!.key],
-          )
-        : undefined) ?? sections.spotlight.defaultEntry)
-    : undefined;
-  const spotlightNode = showSpotlight ? (
-    <FeaturedModelSpotlight
-      model={spotlightEntry?.model}
-      onDismiss={handleDismissSpotlight}
-    >
+  const spotlightNode = sections.featuredInstalled ? null : showSpotlight ? (
+    <FeaturedModelSpotlight onDismiss={handleDismissSpotlight}>
       {sections.spotlight ? renderModelGroup(sections.spotlight, true) : null}
     </FeaturedModelSpotlight>
   ) : sections.spotlight ? (
@@ -2083,67 +2051,80 @@ function Library({
             </>
           ) : (
             <section aria-label={t(m.title)} className="mt-6 grid gap-6">
-              {sections.spotlightPosition === "top" ? spotlightNode : null}
-              {sections.onComputer.length > 0 ? (
+              {sections.myModels.length > 0 ? (
                 <div className="grid gap-2">
                   <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                    {t(m.sectionOnComputer)}
+                    {t(m.sectionMyModels)}
                   </h2>
                   <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                    {sections.onComputer.map((group) =>
-                      renderModelGroup(group),
-                    )}
+                    {sections.myModels.map((group) => renderModelGroup(group))}
                   </div>
                 </div>
               ) : null}
-              {availableCatalog.length > 0 || showVoiceModels ? (
-                <div className="grid gap-4">
+              {spotlightNode ||
+              sections.market.length > 0 ||
+              sections.blocked.length > 0 ? (
+                <div className="grid gap-2">
                   <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                    {t(m.sectionAvailable)}
+                    {t(m.sectionModelMarket)}
                   </h2>
-                  {showVoiceModels ? (
-                    <>
-                      {availableCatalog.length > 0 ? (
-                        <div className="grid gap-2">
-                          <h3 className="px-1 text-xs font-medium text-muted-foreground">
-                            {t(m.sectionMainModel)}
-                          </h3>
-                          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                            {availableCatalog.map((group) =>
-                              renderModelGroup(group),
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                      <div className="grid gap-4">
-                        <VoiceLocalModelsSection
-                          compact
-                          computerId={computerId}
-                          computerName={name}
-                          computerOffline={offline}
-                          headingLevel="h3"
-                          onSwitchToCloud={onSwitchToCloud}
-                          tenantId={tenantId}
-                        />
-                        <VoiceLocalTtsModelsSection
-                          computerId={computerId}
-                          computerName={name}
-                          computerOffline={offline}
-                          headingLevel="h3"
-                          tenantId={tenantId}
-                        />
-                      </div>
-                    </>
-                  ) : (
+                  {spotlightNode}
+                  {sections.market.length > 0 ? (
                     <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                      {availableCatalog.map((group) => renderModelGroup(group))}
+                      {sections.market.map((group) => renderModelGroup(group))}
                     </div>
-                  )}
+                  ) : null}
+                  {sections.blocked.length > 0 ? (
+                    <div className="grid gap-2">
+                      <button
+                        aria-expanded={blockedOpen}
+                        className="flex w-fit items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        onClick={() => setBlockedOpen((open) => !open)}
+                        type="button"
+                      >
+                        <Icon
+                          className={cn(
+                            "transition-transform duration-150 motion-reduce:transition-none",
+                            blockedOpen && "rotate-90",
+                          )}
+                          icon={ArrowRight01Icon}
+                          size={14}
+                        />
+                        {t(m.sectionBlocked, {
+                          count: sections.blocked.length,
+                        })}
+                      </button>
+                      <AutoHeight open={blockedOpen}>
+                        <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                          {sections.blocked.map((group) =>
+                            renderModelGroup(group),
+                          )}
+                        </div>
+                      </AutoHeight>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
-              {sections.spotlightPosition === "afterAvailable"
-                ? spotlightNode
-                : null}
+              {showVoiceModels ? (
+                <div className="grid gap-4">
+                  <VoiceLocalModelsSection
+                    compact
+                    computerId={computerId}
+                    computerName={name}
+                    computerOffline={offline}
+                    headingLevel="h2"
+                    onSwitchToCloud={onSwitchToCloud}
+                    tenantId={tenantId}
+                  />
+                  <VoiceLocalTtsModelsSection
+                    computerId={computerId}
+                    computerName={name}
+                    computerOffline={offline}
+                    headingLevel="h2"
+                    tenantId={tenantId}
+                  />
+                </div>
+              ) : null}
             </section>
           )}
         </>

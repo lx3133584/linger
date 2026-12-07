@@ -219,7 +219,7 @@ function StoragePathControl({
         ) : null}
       </div>
       {inlineHint ? (
-        <p className="text-[11px] text-muted-foreground">{inlineHint}</p>
+        <p className="text-xs text-muted-foreground">{inlineHint}</p>
       ) : null}
       {actionError ? (
         <p className="text-xs text-app-danger" role="alert">
@@ -397,25 +397,25 @@ function StorageFileRow({
         </code>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {file.role === "mmproj" ? (
-            <span className="inline-flex h-4 shrink-0 items-center rounded bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
+            <span className="inline-flex h-4 shrink-0 items-center rounded bg-muted px-1.5 text-2xs font-medium text-muted-foreground">
               {t(m.storageRoleMmproj)}
             </span>
           ) : file.role === "other" ? (
-            <span className="inline-flex h-4 shrink-0 items-center rounded bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
+            <span className="inline-flex h-4 shrink-0 items-center rounded bg-muted px-1.5 text-2xs font-medium text-muted-foreground">
               {t(m.storageRoleOther)}
             </span>
           ) : null}
           {file.shared ? (
-            <span className="inline-flex h-4 shrink-0 items-center rounded bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
+            <span className="inline-flex h-4 shrink-0 items-center rounded bg-muted px-1.5 text-2xs font-medium text-muted-foreground">
               {t(m.storageSharedBadge)}
             </span>
           ) : null}
           {!file.present && !isDownloading ? (
-            <span className="inline-flex h-4 shrink-0 items-center rounded bg-[var(--app-status-warning-surface)] px-1.5 text-[10px] font-medium text-app-warning">
+            <span className="inline-flex h-4 shrink-0 items-center rounded bg-[var(--app-status-warning-surface)] px-1.5 text-2xs font-medium text-app-warning">
               {t(m.storageFileMissingBadge)}
             </span>
           ) : null}
-          <span className="text-[11px] tabular-nums text-muted-foreground">
+          <span className="text-xs tabular-nums text-muted-foreground">
             {formatBytes(file.size_bytes)}
           </span>
           <CopyPathButton path={file.path} />
@@ -494,14 +494,14 @@ export function ModelStorageFact({
       data-model-storage-fact=""
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-muted-foreground">
+        <span className="text-xs font-medium text-muted-foreground">
           {t(m.factFileLocation)}
         </span>
         {storage.files.length > 1 ? (
           <button
             aria-controls={filesListId}
             aria-expanded={filesOpen}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => setFilesOpen((open) => !open)}
             type="button"
           >

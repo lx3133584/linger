@@ -41,7 +41,7 @@ function DialogEngineBadge({
 }) {
   return (
     <span
-      className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/70 px-2 text-[11px] font-medium text-muted-foreground"
+      className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/70 px-2 text-xs font-medium text-muted-foreground"
       data-engine={engine}
       title={title ?? label}
     >

@@ -589,7 +589,7 @@ function KitUpdateDisclosurePanel({
             : t(m.kitUpdateDetailsHeading)}
         </span>
         {availableVersion ? (
-          <span className="rounded-md bg-card px-2 py-0.5 font-(family-name:--app-font-mono) text-[11px] tabular-nums text-muted-foreground ring-1 ring-border/70">
+          <span className="rounded-md bg-card px-2 py-0.5 font-(family-name:--app-font-mono) text-xs tabular-nums text-muted-foreground ring-1 ring-border/70">
             {availableVersion}
           </span>
         ) : null}
@@ -906,7 +906,7 @@ function RuntimeEngineGroupRows({
   return (
     <div className={cn(bordered && "border-t border-border/60")}>
       <div className="flex items-center justify-between gap-2 px-3 pb-1 pt-2.5">
-        <span className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+        <span className="text-xs font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
           {heading}
         </span>
         {action}
@@ -936,7 +936,7 @@ function RuntimeEngineGroupRows({
                     →
                   </span>
                   <span
-                    className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground ring-1 ring-border/80"
+                    className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground ring-1 ring-border/80"
                     title={entry.availableVersion}
                   >
                     {entry.availableVersion}
@@ -1009,7 +1009,7 @@ function KitRuntimeEnginesDrawer({
 
   const copyButton = (
     <button
-      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       onClick={copyVersions}
       type="button"
     >
