@@ -12,7 +12,7 @@ import {
 import zhCN from "@/i18n/locales/zh-CN.json";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
-import { LanguageSettingsPage } from "./language-settings-page";
+import { LanguageSettings } from "./language-settings";
 import { SettingsLayout } from "./settings-page";
 
 const chinese = zhCN.settings;
@@ -43,11 +43,11 @@ describe("Language settings", () => {
     await chooseLanguage("Interface language", chineseName);
 
     expect(
-      await screen.findByRole("heading", { level: 1, name: chinese.language }),
+      await screen.findByRole("heading", { level: 2, name: chinese.language }),
     ).toBeVisible();
     const sections = screen.getByRole("navigation", { name: chinese.sections });
     expect(
-      within(sections).getByRole("link", { name: chinese.account }),
+      within(sections).getByRole("link", { name: chinese.general }),
     ).toBeVisible();
     expect(
       screen.getByRole("combobox", { name: chinese.interfaceLanguage }),
@@ -58,7 +58,7 @@ describe("Language settings", () => {
 
     await chooseLanguage(chinese.interfaceLanguage, "English");
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Language" }),
+      await screen.findByRole("heading", { level: 2, name: "Language" }),
     ).toBeVisible();
     expect(document.documentElement).toHaveAttribute("lang", "en");
     expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("en");
@@ -72,7 +72,7 @@ describe("Language settings", () => {
       await screen.findByRole("combobox", { name: chinese.interfaceLanguage }),
     ).toHaveValue("zh-CN");
     expect(
-      screen.getByRole("heading", { level: 1, name: chinese.language }),
+      screen.getByRole("heading", { level: 2, name: chinese.language }),
     ).toBeVisible();
   });
 });
@@ -94,14 +94,12 @@ function renderLanguageSettings() {
           router={createMemoryRouter(
             [
               {
-                children: [
-                  { element: <LanguageSettingsPage />, path: "language" },
-                ],
+                children: [{ element: <LanguageSettings />, path: "general" }],
                 element: <SettingsLayout />,
                 path: "/t/:tenantId/settings",
               },
             ],
-            { initialEntries: ["/t/tenant-northstar/settings/language"] },
+            { initialEntries: ["/t/tenant-northstar/settings/general"] },
           )}
         />
       </TeamHubRuntimeProvider>

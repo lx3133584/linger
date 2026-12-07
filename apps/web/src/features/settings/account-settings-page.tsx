@@ -10,10 +10,11 @@ import { AccountProfileHero } from "./account-profile-hero";
 import { accountProfileQueryOptions } from "./account-profile-queries";
 import { accountSettingsMessages } from "./account-settings.messages";
 import { ApiKeysSettings } from "./api-keys-settings";
+import { LanguageSettings } from "./language-settings";
 import { SettingsPageHeading } from "./settings-page-heading";
 import { settingsMessages } from "./settings.messages";
 
-/** Settings › Account: the unified user card (profile + account ID) and API keys. */
+/** Settings › General: the user card (profile + account ID), API keys and language. */
 export function AccountSettingsPage() {
   const t = useT();
   const { client } = useTeamHubRuntime();
@@ -22,7 +23,7 @@ export function AccountSettingsPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
-      <SettingsPageHeading title={t(settingsMessages.account)} />
+      <SettingsPageHeading title={t(settingsMessages.general)} />
 
       {accountQuery.isPending ? (
         <div
@@ -53,6 +54,8 @@ export function AccountSettingsPage() {
       )}
 
       <ApiKeysSettings />
+
+      <LanguageSettings />
     </div>
   );
 }

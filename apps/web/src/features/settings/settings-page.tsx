@@ -1,10 +1,9 @@
 import {
   AiChipIcon,
-  LanguageSkillIcon,
   LaptopIcon,
   SmartPhone01Icon,
   Mic01Icon,
-  UserIcon,
+  Settings01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import { Suspense, type ReactNode } from "react";
@@ -33,9 +32,9 @@ export function SettingsLayout() {
           className="workspace-scrollbar flex min-h-0 flex-1 flex-wrap gap-1 md:flex-col md:flex-nowrap md:gap-0.5 md:overflow-y-auto"
         >
           <SettingsLink
-            icon={<Icon icon={UserIcon} size={14} />}
-            label={t(settingsMessages.account)}
-            to="account"
+            icon={<Icon icon={Settings01Icon} size={14} />}
+            label={t(settingsMessages.general)}
+            to="general"
           />
           <SettingsLink
             icon={<Icon icon={LaptopIcon} size={14} />}
@@ -56,11 +55,6 @@ export function SettingsLayout() {
             icon={<Icon icon={Mic01Icon} size={14} />}
             label={t(settingsMessages.voice)}
             to="voice"
-          />
-          <SettingsLink
-            icon={<Icon icon={LanguageSkillIcon} size={14} />}
-            label={t(settingsMessages.language)}
-            to="language"
           />
         </nav>
       </aside>

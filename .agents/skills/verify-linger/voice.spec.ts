@@ -183,7 +183,7 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
   await test.step("Verify Settings navigation, compatibility redirects, and Settings Voice UI", async () => {
     await page.goto(`/t/${tenantId}/settings/security`);
     await expect(page).toHaveURL(
-      new RegExp(`/t/${tenantId}/settings/account$`),
+      new RegExp(`/t/${tenantId}/settings/general$`),
     );
 
     const settingsNav = page.getByRole("navigation", {
@@ -437,7 +437,7 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
   });
 
   await test.step("Verify Settings Account API keys cross-links to Settings Voice, plus Phones and Language", async () => {
-    await page.goto(`/t/${tenantId}/settings/account`);
+    await page.goto(`/t/${tenantId}/settings/general`);
     await expect(
       page.getByRole("heading", { level: 2, name: "API keys", exact: true }),
     ).toBeVisible();

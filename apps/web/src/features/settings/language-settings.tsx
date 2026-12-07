@@ -4,10 +4,10 @@ import { Select, SelectItem } from "@/components/ui/select";
 import { isLanguage, LANGUAGES, setLanguage } from "@/i18n/language";
 import { useTranslation } from "@/i18n/use-translation";
 
-import { SettingsPageHeading } from "./settings-page-heading";
 import { settingsMessages } from "./settings.messages";
 
-export function LanguageSettingsPage() {
+/** General › Language: the interface language, kept on this device. */
+export function LanguageSettings() {
   const { language, t } = useTranslation();
   const [failed, setFailed] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -22,10 +22,11 @@ export function LanguageSettingsPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
-      <SettingsPageHeading title={t(settingsMessages.language)} />
-
-      <section className="rounded-2xl border border-border bg-background p-6">
+    <section className="flex flex-col gap-3">
+      <h2 className="text-base font-medium text-foreground">
+        {t(settingsMessages.language)}
+      </h2>
+      <div className="rounded-2xl border border-border/60 bg-card px-6 py-4 shadow-xs">
         <div className="flex flex-col justify-center gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
             <p className="text-sm text-foreground" id="interface-language">
@@ -59,7 +60,7 @@ export function LanguageSettingsPage() {
             {t(settingsMessages.languageUnavailable)}
           </p>
         ) : null}
-      </section>
-    </div>
+      </div>
+    </section>
   );
 }

@@ -316,7 +316,7 @@ export function createAppRoutes(
           ErrorBoundary: PanelRouteErrorSurface,
           loader: ({ params }) => {
             const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
-            throw redirect(`/t/${tenantId}/settings/account`);
+            throw redirect(`/t/${tenantId}/settings/general`);
           },
           path: "profile",
         },
@@ -752,7 +752,7 @@ function createSettingsRoute(): RouteObject {
   }): never {
     const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
     throw redirect(
-      `/t/${tenantId}/settings/account${new URL(request.url).search}`,
+      `/t/${tenantId}/settings/general${new URL(request.url).search}`,
     );
   }
 
@@ -777,7 +777,7 @@ function createSettingsRoute(): RouteObject {
           Component: (await import("@/features/settings/account-settings-page"))
             .AccountSettingsPage,
         }),
-        path: "account",
+        path: "general",
       },
       {
         lazy: async () => ({
@@ -808,17 +808,11 @@ function createSettingsRoute(): RouteObject {
         }),
         path: "voice",
       },
-      {
-        lazy: async () => ({
-          Component: (
-            await import("@/features/settings/language-settings-page")
-          ).LanguageSettingsPage,
-        }),
-        path: "language",
-      },
       { loader: openModels, path: "local-models" },
       { loader: openProfile, path: "administration" },
-      // Security merged into Account; old links land there.
+      // Account, Language and Security merged into General; old links land there.
+      { loader: openProfile, path: "account" },
+      { loader: openProfile, path: "language" },
       { loader: openProfile, path: "security" },
     ],
     ErrorBoundary: PanelRouteErrorSurface,

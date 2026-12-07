@@ -368,7 +368,7 @@ function RoomShellContent({
                 onLogout={logout.mutate}
                 onNavigate={() => setMobileNavigationOpen(false)}
                 onOpenSettings={() =>
-                  void navigate(`/t/${tenantId}/settings/account`)
+                  void navigate(`/t/${tenantId}/settings/general`)
                 }
                 settingsOpen={settingsOpen}
               />

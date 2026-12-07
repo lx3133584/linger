@@ -174,34 +174,36 @@ describe("Web app route contract", () => {
     );
   });
 
-  it("redirects legacy settings/security URLs to settings/account with query params", async () => {
-    const routes = createAppRoutes(
-      new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-      createTestTeamHubRuntime(),
-    );
-    const matched = matchRoutes(routes, "/t/tenant-a/settings/security");
-    const route = matched?.at(-1)?.route;
-    expect(route?.path).toBe("security");
-    const loader = route?.loader as LoaderFunction;
-    let thrown: unknown;
-    try {
-      await loader({
-        context: new RouterContextProvider(),
-        params: { tenantId: "tenant-a" },
-        pattern: "/t/:tenantId/settings/security",
-        request: new Request(
-          "http://localhost/t/tenant-a/settings/security?from=link",
-        ),
-        url: new URL("http://localhost/t/tenant-a/settings/security?from=link"),
-      });
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toBeInstanceOf(Response);
-    expect((thrown as Response).headers.get("Location")).toBe(
-      "/t/tenant-a/settings/account?from=link",
-    );
-  });
+  it.each(["account", "language", "security"])(
+    "redirects legacy settings/%s URLs to settings/general with query params",
+    async (section) => {
+      const routes = createAppRoutes(
+        new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+        createTestTeamHubRuntime(),
+      );
+      const matched = matchRoutes(routes, `/t/tenant-a/settings/${section}`);
+      const route = matched?.at(-1)?.route;
+      expect(route?.path).toBe(section);
+      const loader = route?.loader as LoaderFunction;
+      const url = `http://localhost/t/tenant-a/settings/${section}?from=link`;
+      let thrown: unknown;
+      try {
+        await loader({
+          context: new RouterContextProvider(),
+          params: { tenantId: "tenant-a" },
+          pattern: `/t/:tenantId/settings/${section}`,
+          request: new Request(url),
+          url: new URL(url),
+        });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(Response);
+      expect((thrown as Response).headers.get("Location")).toBe(
+        "/t/tenant-a/settings/general?from=link",
+      );
+    },
+  );
 
   it("starts /v0/session and /v0/tenants concurrently and backfills identity + tenant caches", async () => {
     const runtime = createTestTeamHubRuntime();

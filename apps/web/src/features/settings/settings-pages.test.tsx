@@ -89,27 +89,27 @@ describe("Settings surfaces", () => {
 
   it("switches Settings sections through their own addresses", async () => {
     const runtime = await testRuntime();
-    renderSettings(runtime, "/t/tenant-northstar/settings/language");
+    renderSettings(runtime, "/t/tenant-northstar/settings/voice");
 
     fireEvent.click(
       within(
         await screen.findByRole("navigation", { name: "Settings sections" }),
-      ).getByRole("link", { name: "Account" }),
+      ).getByRole("link", { name: "General" }),
     );
 
     expect(
       await screen.findByRole("button", { name: "Copy account ID" }),
     ).toBeVisible();
     expect(screen.getByTestId("location")).toHaveTextContent(
-      "/t/tenant-northstar/settings/account",
+      "/t/tenant-northstar/settings/general",
     );
-    expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "General" })).toHaveAttribute(
       "aria-current",
       "page",
     );
   });
 
-  it("presents Account as the profile card and the API keys", async () => {
+  it("presents General as the profile card, the API keys and the language", async () => {
     const runtime = await testRuntime();
     renderSettings(runtime);
 
@@ -124,16 +124,12 @@ describe("Settings surfaces", () => {
       within(settingsNav)
         .getAllByRole("link")
         .map((link) => link.textContent?.replace(/\s+/g, " ").trim()),
-    ).toEqual([
-      "Account",
-      "Computers",
-      "Models",
-      "Phones",
-      "Voice",
-      "Language",
-    ]);
+    ).toEqual(["General", "Computers", "Models", "Phones", "Voice"]);
     expect(
-      screen.getByRole("heading", { level: 1, name: "Account" }),
+      screen.getByRole("heading", { level: 1, name: "General" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("combobox", { name: "Interface language" }),
     ).toBeVisible();
     const profile = await accountProfile(runtime);
     expect(
@@ -195,7 +191,7 @@ describe("Settings surfaces", () => {
     );
   });
 
-  it("wraps mobile Settings section links cleanly so Models and Language are not clipped at 390px width", async () => {
+  it("wraps mobile Settings section links cleanly so Models and Voice are not clipped at 390px width", async () => {
     const runtime = await testRuntime();
     renderSettings(runtime);
 
@@ -208,14 +204,7 @@ describe("Settings surfaces", () => {
     const links = within(nav).getAllByRole("link");
     expect(
       links.map((link) => link.textContent?.replace(/\s+/g, " ").trim()),
-    ).toEqual([
-      "Account",
-      "Computers",
-      "Models",
-      "Phones",
-      "Voice",
-      "Language",
-    ]);
+    ).toEqual(["General", "Computers", "Models", "Phones", "Voice"]);
     for (const link of links) {
       expect(link).toHaveClass("shrink-0");
     }
@@ -225,7 +214,7 @@ describe("Settings surfaces", () => {
     const runtime = await testRuntime();
     renderSettings(runtime);
 
-    await screen.findByRole("heading", { level: 1, name: "Account" });
+    await screen.findByRole("heading", { level: 1, name: "General" });
     const viewport = document.querySelector(".workspace-content-viewport");
     expect(viewport).toHaveClass(
       "min-h-0",
@@ -354,7 +343,7 @@ async function testRuntime() {
 
 function renderSettings(
   runtime: ReturnType<typeof createTestTeamHubRuntime>,
-  initialEntry = "/t/tenant-northstar/settings/account",
+  initialEntry = "/t/tenant-northstar/settings/general",
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   }),
@@ -368,8 +357,8 @@ function renderSettings(
               { element: <p>Signed out</p>, path: "/login" },
               {
                 children: [
-                  { element: <AccountSettingsPage />, path: "account" },
-                  { element: <p>Language page</p>, path: "language" },
+                  { element: <AccountSettingsPage />, path: "general" },
+                  { element: <p>Voice page</p>, path: "voice" },
                 ],
                 element: (
                   <>

@@ -265,7 +265,7 @@ describe("Room shell Account menu", () => {
     fireEvent.click(trigger);
     const menu = screen.getByRole("menu", { name: "Account menu" });
     expect(within(menu).getByText("Jenny Bin")).toBeVisible();
-    expect(within(menu).getByText(identity.account.email)).toBeVisible();
+    expect(within(menu).queryByText(identity.account.email)).toBeNull();
     const settings = within(menu).getByRole("menuitem", { name: "Settings" });
     await waitFor(() => expect(settings).toHaveFocus());
     fireEvent.keyDown(settings, { key: "ArrowDown" });
@@ -279,7 +279,7 @@ describe("Room shell Account menu", () => {
     // Settings is a page of the Space shell.
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(
-        "/t/tenant-northstar/settings/account",
+        "/t/tenant-northstar/settings/general",
       ),
     );
     expect(screen.getByText("Shell content")).toBeVisible();
@@ -580,7 +580,7 @@ describe("Room shell Tenant transition", () => {
               path: "settings",
               element: <SettingsLayout />,
               children: [
-                { path: "account", element: <p>Account section</p> },
+                { path: "general", element: <p>General section</p> },
                 {
                   path: "computers",
                   lazy: async () => {
@@ -621,7 +621,7 @@ describe("Room shell Tenant transition", () => {
       name: "Settings navigation",
     });
     expect(room).not.toBeInTheDocument();
-    expect(screen.getByText("Account section")).toBeVisible();
+    expect(screen.getByText("General section")).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "Computers" }));
     expect(
       screen.queryByRole("status", { name: /^Loading/ }),
