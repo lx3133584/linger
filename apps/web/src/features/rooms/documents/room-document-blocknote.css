@@ -83,7 +83,7 @@
 }
 
 .room-document-page-title {
-  font-size: 40px;
+  font-size: 32px;
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.2;
@@ -156,13 +156,14 @@
   visibility: hidden;
 }
 
-/* Notion's type scale (page title 40, headings 30, 24, 20, body 16), the
-   same in Edit and Read so a heading never jumps
-   between modes (Wiki reading uses it through knowledge-document.css). The
-   caret and generated placeholder inherit it through BlockNote's --level. */
+/* The Town docs scale (page title 32, headings 26, 22, 18, body 15), shared
+   with read-only Documents and Wiki reading (knowledge-document.css) and the
+   same in Edit and Read so a heading never jumps between modes. The body
+   matches chat messages. The caret and generated placeholder inherit it
+   through BlockNote's --level. */
 .room-document-blocknote:not([data-knowledge-presentation]) .bn-editor {
-  font-size: 16px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.6;
 }
 
 .room-document-blocknote:not([data-knowledge-presentation])
@@ -180,7 +181,7 @@
     [data-level="1"],
     :not([data-level])
   ) {
-  --level: 30px;
+  --level: 26px;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -189,14 +190,14 @@
 .room-document-blocknote:not([data-knowledge-presentation])
   .bn-editor
   .bn-block-content[data-content-type="heading"][data-level="2"] {
-  --level: 24px;
+  --level: 22px;
   line-height: 1.35;
 }
 
 .room-document-blocknote:not([data-knowledge-presentation])
   .bn-editor
   .bn-block-content[data-content-type="heading"][data-level="3"] {
-  --level: 20px;
+  --level: 18px;
   line-height: 1.4;
 }
 
@@ -962,6 +963,16 @@
 
 .room-document-blocknote .bn-editor [data-content-type="divider"] hr {
   border-top-color: hsl(var(--town-border));
+}
+
+/* Code blocks match chat's size; BlockNote's default inherits the body's.
+   Its padding stays: the language picker sits in the top inset. */
+.room-document-blocknote
+  .bn-editor
+  .bn-block-content[data-content-type="codeBlock"]
+  > pre {
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 /* Inline code reads in the body font; code blocks stay monospace. */
