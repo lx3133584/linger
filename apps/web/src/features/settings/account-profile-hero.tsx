@@ -53,13 +53,11 @@ export function AccountProfileHero({
   account,
   client,
   onChangeAccountClick,
-  onChangePasswordClick,
   tenantId,
 }: {
   account: TeamHubAccountProfile;
   client: TeamHubClient;
   onChangeAccountClick: () => void;
-  onChangePasswordClick: () => void;
   tenantId: string;
 }) {
   const t = useT();
@@ -312,25 +310,6 @@ export function AccountProfileHero({
             ) : null}
             <Button className="bg-card" onClick={onChangeAccountClick}>
               {t(accountSettingsMessages.changeAccount)}
-            </Button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-6 py-3.5">
-          <div className="flex min-w-0 flex-1 items-center gap-4">
-            <span className="w-[72px] shrink-0 text-[13px] font-[470] text-muted-foreground">
-              {t(accountSettingsMessages.password)}
-            </span>
-            <span
-              aria-hidden="true"
-              className="select-none font-mono text-[13px] tracking-[0.14em] text-muted-foreground"
-            >
-              ••••••••••••
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button className="bg-card" onClick={onChangePasswordClick}>
-              {t(accountSettingsMessages.changePassword)}
             </Button>
           </div>
         </div>

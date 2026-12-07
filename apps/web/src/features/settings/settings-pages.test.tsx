@@ -98,7 +98,7 @@ describe("Settings surfaces", () => {
     );
 
     expect(
-      await screen.findByRole("button", { name: "Change password" }),
+      await screen.findByRole("button", { name: "Change account" }),
     ).toBeVisible();
     expect(screen.getByTestId("location")).toHaveTextContent(
       "/t/tenant-northstar/settings/account",
@@ -109,7 +109,7 @@ describe("Settings surfaces", () => {
     );
   });
 
-  it("presents Account as the profile card, the password and the API keys", async () => {
+  it("presents Account as the profile card and the API keys", async () => {
     const runtime = await testRuntime();
     renderSettings(runtime);
 
@@ -153,8 +153,8 @@ describe("Settings surfaces", () => {
       screen.getByRole("button", { name: "Change account" }),
     ).toBeVisible();
     expect(
-      screen.getByRole("button", { name: "Change password" }),
-    ).toBeVisible();
+      screen.queryByRole("button", { name: "Change password" }),
+    ).toBeNull();
     expect(screen.queryByText("Default")).toBeNull();
     expect(await screen.findByText("Composio")).toBeVisible();
     expect(screen.queryByLabelText("Bio")).toBeNull();
@@ -194,51 +194,6 @@ describe("Settings surfaces", () => {
     expect(screen.getByRole("textbox", { name: "Display name" })).toBe(
       nameField,
     );
-  });
-
-  it("submits a valid password change from Account settings", async () => {
-    const runtime = await testRuntime();
-    const change = vi.fn(() => undefined);
-    runtime.server.on("POST", "/v0/account/password", change);
-    renderSettings(runtime);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Change password" }),
-    );
-    const dialog = screen.getByRole("dialog", { name: "Change password" });
-    const submit = within(dialog).getByRole("button", {
-      name: "Change password",
-    });
-    expect(submit).toBeDisabled();
-
-    fireEvent.change(within(dialog).getByLabelText("Current password"), {
-      target: { value: "linger-v0" },
-    });
-    fireEvent.change(within(dialog).getByLabelText("New password"), {
-      target: { value: "linger-v1" },
-    });
-    fireEvent.change(within(dialog).getByLabelText("Confirm new password"), {
-      target: { value: "different-password" },
-    });
-    expect(within(dialog).getByRole("alert")).toHaveTextContent(
-      "Passwords do not match.",
-    );
-    expect(submit).toBeDisabled();
-
-    fireEvent.change(within(dialog).getByLabelText("Confirm new password"), {
-      target: { value: "linger-v1" },
-    });
-    fireEvent.click(submit);
-
-    expect(await screen.findByText("Password changed")).toBeVisible();
-    expect(change).toHaveBeenCalledWith(
-      expect.objectContaining({
-        body: { current_password: "linger-v0", new_password: "linger-v1" },
-      }),
-    );
-    expect(
-      screen.queryByRole("dialog", { name: "Change password" }),
-    ).not.toBeInTheDocument();
   });
 
   it("wraps mobile Settings section links cleanly so Models and Language are not clipped at 390px width", async () => {

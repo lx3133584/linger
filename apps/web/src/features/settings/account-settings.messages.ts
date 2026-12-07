@@ -141,13 +141,7 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   emailAlreadyInUse: "This account is already in use.",
   invalidCurrentPassword: "Current password is incorrect.",
   accountUpdated: "Sign-in account updated to {email}",
-  password: "Password",
-  changePassword: "Change password",
-  passwordChanged: "Password changed",
   currentPassword: "Current password",
-  newPassword: "New password",
-  confirmNewPassword: "Confirm new password",
-  passwordsDoNotMatch: "Passwords do not match.",
 
   // API keys
   apiKeys: "API keys",

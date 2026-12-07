@@ -305,13 +305,6 @@ export class DesktopIpcModule implements Module {
         }
       };
     handle(
-      IPC.localAccountChangePassword,
-      changeAccount(
-        (password) => localServer.changePassword(password),
-        "local_server.account_password_change_failed",
-      ),
-    );
-    handle(
       IPC.localAccountChangeEmail,
       changeAccount(
         (email) => localServer.changeAccountEmail(email.trim()),

@@ -50,7 +50,7 @@ export type LocalAccountSignIn =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
-// A password or sign-in email change made with the saved password. A refusal
+// A sign-in email change made with the saved password. A refusal
 // carries TeamHub's status and error code when TeamHub answered.
 export type LocalAccountChange =
   | { readonly ok: true }
@@ -246,10 +246,8 @@ export interface LingerDesktopApi {
     // Updates local-account.json with a changed password only after the
     // installed TeamHub server verifies it.
     syncPassword?(password: string): Promise<void>;
-    // Change the owner's password or sign-in email with the password saved in
-    // local-account.json, so Settings never asks for the current one. A
-    // changed password signs the window in again.
-    changePassword?(password: string): Promise<LocalAccountChange>;
+    // Change the owner's sign-in email with the password saved in
+    // local-account.json, so Settings never asks for the current one.
     changeEmail?(email: string): Promise<LocalAccountChange>;
   };
   // Whether the window is pointed at this app's own local installation,
@@ -416,7 +414,6 @@ export const IPC = {
   localAccountSignIn: "local-account.sign-in",
   localAccountSyncEmail: "local-account.sync-email",
   localAccountSyncPassword: "local-account.sync-password",
-  localAccountChangePassword: "local-account.change-password",
   localAccountChangeEmail: "local-account.change-email",
   localServerOwned: "local-server.owned",
   updateState: "update.state",

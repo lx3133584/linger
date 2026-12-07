@@ -244,7 +244,7 @@ describe("Account login email change", () => {
     );
   });
 
-  it("changes the email and password through the desktop app without the current password", async () => {
+  it("changes the email through the desktop app without the current password", async () => {
     const changeEmail = vi
       .fn()
       .mockResolvedValueOnce({
@@ -254,22 +254,18 @@ describe("Account login email change", () => {
         status: 409,
       })
       .mockResolvedValueOnce({ ok: true });
-    const changePassword = vi.fn(async () => ({ ok: true }));
     Object.assign(window, {
       lingerDesktop: {
         localAccount: {
           available: async () => true,
           changeEmail,
-          changePassword,
           signIn: async () => ({ ok: true }),
         },
       },
     });
     const fixture = createTestTeamHubRuntime();
     const teamHubEmail = vi.fn<TestRouteHandler>();
-    const teamHubPassword = vi.fn<TestRouteHandler>();
     fixture.server.on("POST", "/v0/account/email", teamHubEmail);
-    fixture.server.on("POST", "/v0/account/password", teamHubPassword);
     render(
       <QueryClientProvider
         client={
@@ -294,7 +290,9 @@ describe("Account login email change", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Change account" }),
     );
-    let dialog = screen.getByRole("dialog", { name: "Change sign-in account" });
+    const dialog = screen.getByRole("dialog", {
+      name: "Change sign-in account",
+    });
     await waitFor(() =>
       expect(within(dialog).queryByLabelText("Current password")).toBeNull(),
     );
@@ -319,22 +317,6 @@ describe("Account login email change", () => {
     ).toBeVisible();
     expect(changeEmail).toHaveBeenLastCalledWith("me@linger.ai");
 
-    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
-    dialog = screen.getByRole("dialog", { name: "Change password" });
-    expect(within(dialog).queryByLabelText("Current password")).toBeNull();
-    fireEvent.change(within(dialog).getByLabelText("New password"), {
-      target: { value: "my new password" },
-    });
-    fireEvent.change(within(dialog).getByLabelText("Confirm new password"), {
-      target: { value: "my new password" },
-    });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Change password" }),
-    );
-    await waitFor(() =>
-      expect(changePassword).toHaveBeenCalledWith("my new password"),
-    );
     expect(teamHubEmail).not.toHaveBeenCalled();
-    expect(teamHubPassword).not.toHaveBeenCalled();
   });
 });

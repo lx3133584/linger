@@ -23,10 +23,8 @@ export interface DesktopLocalAccount {
   available(): Promise<boolean>;
   signIn(): Promise<DesktopLocalAccountSignIn>;
   syncEmail?(): Promise<void>;
-  syncPassword?(password: string): Promise<void>;
-  // Change the password or sign-in email with the password the desktop keeps,
-  // so the page never asks for it; older desktop builds lack them.
-  changePassword?(password: string): Promise<DesktopLocalAccountChange>;
+  // Change the sign-in email with the password the desktop keeps, so the page
+  // never asks for it; older desktop builds lack it.
   changeEmail?(email: string): Promise<DesktopLocalAccountChange>;
 }
 
@@ -59,14 +57,6 @@ export async function syncDesktopLocalAccountEmail(): Promise<void> {
   const api = desktopLocalAccount();
   if (!api?.syncEmail) return;
   await api.syncEmail().catch(() => undefined);
-}
-
-export async function syncDesktopLocalAccountPassword(
-  password: string,
-): Promise<void> {
-  const api = desktopLocalAccount();
-  if (!api?.syncPassword) return;
-  await api.syncPassword(password).catch(() => undefined);
 }
 
 // How often the page asks again whether the desktop can still sign it in:

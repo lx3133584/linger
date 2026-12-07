@@ -39,7 +39,6 @@ const fixture = async (
     signInWithAccount?: () => Promise<void>;
     syncAccountEmail?: () => Promise<void>;
     syncAccountPassword?: (password: string) => Promise<void>;
-    changePassword?: (password: string) => Promise<void>;
     changeAccountEmail?: (email: string) => Promise<void>;
   } = {},
   options: {
@@ -77,7 +76,6 @@ const fixture = async (
     syncAccountPassword: vi.fn(
       localServer.syncAccountPassword ?? (async () => {}),
     ),
-    changePassword: vi.fn(localServer.changePassword ?? (async () => {})),
     changeAccountEmail: vi.fn(
       localServer.changeAccountEmail ?? (async () => {}),
     ),
@@ -327,12 +325,8 @@ describe("DesktopIpcModule local account", () => {
     await f.host.stop("quit");
   });
 
-  it("changes the password and email with the saved password and returns TeamHub's refusal", async () => {
+  it("changes the email with the saved password and returns TeamHub's refusal", async () => {
     const f = await fixture();
-    expect(
-      await f.invoke(IPC.localAccountChangePassword, undefined, "next pass 1"),
-    ).toEqual({ ok: true });
-    expect(f.local.changePassword).toHaveBeenCalledWith("next pass 1");
     expect(
       await f.invoke(
         IPC.localAccountChangeEmail,
@@ -359,10 +353,13 @@ describe("DesktopIpcModule local account", () => {
       message: "Couldn't change the sign-in email (409).",
       status: 409,
     });
-    expect(
-      await f.invoke(IPC.localAccountChangePassword, undefined, ""),
-    ).toEqual({ ok: false, message: "Enter a value." });
-    expect(f.local.changePassword).toHaveBeenCalledTimes(1);
+    expect(await f.invoke(IPC.localAccountChangeEmail, undefined, " ")).toEqual(
+      {
+        ok: false,
+        message: "Enter a value.",
+      },
+    );
+    expect(f.local.changeAccountEmail).toHaveBeenCalledTimes(2);
     await f.host.stop("quit");
   });
 
